@@ -400,6 +400,9 @@ class AcModsPage extends Page implements HasTable
 
     public function dismissJob(string $id): void
     {
+        if (! $this->canWrite()) {
+            return;
+        }
         $svc = ContentJobs::for($this->acServer());
         $status = $svc->status($id);
         if ($status && $status['phase'] !== 'installing') {

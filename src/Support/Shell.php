@@ -4,8 +4,8 @@ namespace AcManager\Support;
 
 final class Shell
 {
-    /** @return array{0:int,1:string} exit code and combined output */
-    public static function run(array $argv, ?string $cwd = null, int $timeout = 3600): array
+    /** @return array{0:int,1:string} exit code and output (stdout, plus stderr unless $withStderr is false) */
+    public static function run(array $argv, ?string $cwd = null, int $timeout = 3600, bool $withStderr = true): array
     {
         $proc = proc_open($argv, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $cwd);
         if (! is_resource($proc)) {
@@ -20,7 +20,7 @@ final class Shell
             $status = proc_get_status($proc);
             foreach ([1, 2] as $i) {
                 $chunk = stream_get_contents($pipes[$i]);
-                if ($chunk !== false && $chunk !== '') {
+                if ($chunk !== false && $chunk !== '' && ($i === 1 || $withStderr)) {
                     $out .= $chunk;
                     if (strlen($out) > 200_000) {
                         $out = substr($out, -100_000);

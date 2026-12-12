@@ -2,6 +2,7 @@
 
 namespace AcManager\Services;
 
+use AcManager\Support\ArchiveInspector;
 use AcManager\Support\ArchiveScanner;
 use AcManager\Support\Fs;
 use AcManager\Support\JobStore;
@@ -39,7 +40,10 @@ final class ModInstaller
             @mkdir($dest, 0700, true);
         } else {
             $archive = $dir . '/' . $job['archive'];
-            $need = (int) (filesize($archive) * 2.5) + 2 * 1024 ** 3;
+            $this->jobs->patch($jobId, ['phase' => 'extracting', 'message' => 'Checking archive']);
+            // Refuses links, absolute or ".." paths and oversized content before anything touches the disk.
+            $listed = ArchiveInspector::inspect($archive, self::maxBytes());
+            $need = max((int) (filesize($archive) * 2.5), $listed['bytes'] * 2) + 2 * 1024 ** 3;
             $free = @disk_free_space($dir);
             if ($free !== false && $free < $need) {
                 throw new \RuntimeException(sprintf(

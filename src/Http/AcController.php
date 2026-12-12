@@ -36,6 +36,8 @@ class AcController extends Controller
     {
         $server = Server::query()->where('uuid', $uuid)->first();
         abort_unless($server && Access::isAcServer($server), 404);
+        // Same rule as the pages: nothing while the server is suspended, installing, transferring or restoring.
+        abort_if($server->isInConflictState(), 409, 'This server is not available right now (suspended, installing or being transferred).');
         abort_unless(Access::allows($server, $request->user(), $permissions), 403);
 
         return $server;
@@ -389,6 +391,9 @@ class AcController extends Controller
         }
 
         $body = $request->getContent();
+        if (! self::countFolderBytes($jobs->dir($jobId), strlen($body))) {
+            return response()->json(['message' => 'This folder is larger than ' . ModInstaller::maxLabel() . '.'], 413);
+        }
         file_put_contents($target, $body, FILE_APPEND | LOCK_EX);
         if ($index + 1 >= $total) {
             @unlink($meta);
@@ -420,6 +425,30 @@ class AcController extends Controller
         $jobsSvc->spawn($jobId, 'prepare');
 
         return response()->json(['job' => $jobId]);
+    }
+
+    /** Running total of bytes received for one folder upload; false once it would pass the upload limit. */
+    private static function countFolderBytes(string $jobDir, int $add): bool
+    {
+        $fh = fopen($jobDir . '/.received-bytes', 'c+');
+        if ($fh === false) {
+            return false;
+        }
+        try {
+            flock($fh, LOCK_EX);
+            $have = (int) stream_get_contents($fh);
+            if ($have + $add > ModInstaller::maxBytes()) {
+                return false;
+            }
+            ftruncate($fh, 0);
+            rewind($fh);
+            fwrite($fh, (string) ($have + $add));
+
+            return true;
+        } finally {
+            flock($fh, LOCK_UN);
+            fclose($fh);
+        }
     }
 
     /** Relative path inside an upload: forward slashes, no empty, dot or dot-dot segments, safe characters only. */

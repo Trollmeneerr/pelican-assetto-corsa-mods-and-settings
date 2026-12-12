@@ -101,7 +101,12 @@ final class PanelCache
 
     public function thumbPath(string $rel): string
     {
-        return $this->thumbDir() . '/' . ltrim($rel, '/');
+        $rel = ltrim(str_replace('\\', '/', $rel), '/');
+        if (preg_match('#(^|/)\.\.(/|$)#', $rel) || str_contains($rel, "\0")) {
+            throw new \InvalidArgumentException('Bad cache path.');
+        }
+
+        return $this->thumbDir() . '/' . $rel;
     }
 
     public function hasThumb(string $rel): bool
@@ -298,6 +303,9 @@ final class PanelCache
         $missing = [];
         foreach ($paths as $path) {
             $path = ltrim($path, '/');
+            if (preg_match('#(^|/)\.\.(/|$)#', $path)) {
+                continue;
+            }
             if (! $this->hasThumb($path) && ! $this->is404($path)) {
                 $missing[$path] = $path;
             }
