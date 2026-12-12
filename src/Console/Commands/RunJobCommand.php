@@ -2,6 +2,7 @@
 
 namespace AcManager\Console\Commands;
 
+use AcManager\Services\CmLinks;
 use AcManager\Services\ModCatalog;
 use AcManager\Services\ModInstaller;
 use AcManager\Services\PanelCache;
@@ -37,6 +38,7 @@ class RunJobCommand extends Command
             } else {
                 $installer->install($id, $wings, $uuid);
                 Cache::forget('acm:catalog:' . $uuid);
+                CmLinks::queue($server);   // newly installed content may now be linkable
 
                 // Update panel catalog cache and pre-cache primary thumbnails in background
                 try {

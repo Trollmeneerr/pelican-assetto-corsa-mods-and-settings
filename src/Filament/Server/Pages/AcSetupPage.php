@@ -4,7 +4,9 @@ namespace AcManager\Filament\Server\Pages;
 
 use AcManager\Filament\Server\Pages\Concerns\InteractsWithAcServer;
 use AcManager\Services\Catalog;
+use AcManager\Services\CmLinks;
 use AcManager\Services\PanelCache;
+use AcManager\Services\S3Content;
 use AcManager\Services\ServerConfig;
 use AcManager\Services\WingsClient;
 use AcManager\Support\EntryList;
@@ -879,6 +881,21 @@ class AcSetupPage extends Page implements HasForms
                 ->danger()->persistent()->send();
 
             return;
+        }
+
+        // Content Manager download links follow the new track / cars / weather (see AcLinksPage).
+        $links = CmLinks::for($server);
+        if ($links->isEnabled() && S3Content::fromConfig()->configured()) {
+            if ($restart) {
+                try {
+                    // Link zips that already exist now, so the restart below already serves them.
+                    $links->run(WingsClient::forServer($server), S3Content::fromConfig(), build: false);
+                    $links->patchState(['restartNeeded' => false]);
+                } catch (\Throwable $e) {
+                    report($e);
+                }
+            }
+            CmLinks::queue($server);
         }
 
         if ($restart) {

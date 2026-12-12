@@ -3,6 +3,7 @@
 namespace AcManager\Http;
 
 use AcManager\Services\Catalog;
+use AcManager\Services\CmLinks;
 use AcManager\Services\ContentJobs;
 use AcManager\Services\ModCatalog;
 use AcManager\Services\ModInstaller;
@@ -160,6 +161,7 @@ class AcController extends Controller
             if (! empty($usedCars)) {
                 PanelCache::forServer($server)->updateUsedCars($usedCars);
             }
+            CmLinks::queue($server);
         } catch (\Throwable $e) {
             return $this->fail($e);
         }
