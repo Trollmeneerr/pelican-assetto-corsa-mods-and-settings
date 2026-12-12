@@ -438,7 +438,10 @@ class AcModsPage extends Page implements HasTable
     {
         return Action::make('review')
             ->modalHeading(fn (array $arguments) => 'Review upload: ' . (collect($this->jobs)->firstWhere('id', $arguments['job'] ?? '')['name'] ?? ''))
-            ->modalDescription('This is what was found in the upload. Untick anything you do not want, rename folders if needed, and choose what happens to items that are already installed.')
+            ->modalDescription(fn () => 'This is what was found in the upload. Untick anything you do not want, rename folders if needed, and choose what happens to items that are already installed.'
+                . (\AcManager\Services\S3Content::fromConfig()->configured()
+                    ? ' Cars, skins, tracks and weather are uploaded in full to the content bucket (players download them from there); the server only gets the files it needs to run.'
+                    : ''))
             ->modalWidth(Width::FiveExtraLarge)
             ->modalSubmitActionLabel('Install')
             ->modalCancelActionLabel('Later')

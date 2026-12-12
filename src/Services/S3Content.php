@@ -4,10 +4,12 @@ namespace AcManager\Services;
 
 use Aws\Exception\AwsException;
 use Aws\S3\Exception\S3Exception;
+use Aws\S3\MultipartUploader;
 use Aws\S3\S3Client;
 
 /**
- * Read-only access to the AC content bucket, used as it is (loose content/cars/<id>/... folders).
+ * Access to the AC content bucket, used as it is (loose content/cars/<id>/... folders). Downloads only read;
+ * mod installs also upload the full item here (the game server only gets the slim set, see ServerSlim).
  * Settings come from config('assetto-corsa-manager.s3'), see config/assetto-corsa-manager.php.
  * An admin only enters the endpoint, bucket and key; detect() works out the rest.
  */
@@ -315,6 +317,89 @@ final class S3Content
         }
 
         return mb_substr(trim(preg_replace('/\s+/', ' ', (string) $msg)), 0, 160);
+    }
+
+    /** Bucket folder of an item: <prefix>cars/<id>/, or <prefix>cars/<car>/skins/<skin>/ for a skin. */
+    public function itemPrefix(string $kind, string $id, ?string $car = null): string
+    {
+        $folder = match ($kind) {
+            'car' => 'cars', 'track' => 'tracks', 'weather' => 'weather', 'skin' => 'skin', default => '',
+        };
+        if ($folder === '' || ! self::validId($id) || ($kind === 'skin' && ($car === null || ! self::validId($car)))) {
+            throw new \InvalidArgumentException('Invalid item.');
+        }
+
+        return $this->prefix() . ($kind === 'skin' ? 'cars/' . $car . '/skins/' . $id : $folder . '/' . $id) . '/';
+    }
+
+    /** Puts and removes a tiny object, so a read-only key is noticed at setup. */
+    public function canWrite(): bool
+    {
+        $key = $this->prefix() . '.acm-write-check-' . bin2hex(random_bytes(4));
+        try {
+            $this->client()->putObject(['Bucket' => $this->bucket(), 'Key' => $key, 'Body' => 'ok']);
+            $this->client()->deleteObject(['Bucket' => $this->bucket(), 'Key' => $key]);
+
+            return true;
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    /**
+     * Uploads every file below $dir to $keyPrefix (which ends in "/"), checking each upload.
+     *
+     * @param  callable(int,int):void|null  $progress  bytes done, bytes total
+     * @return int bytes uploaded
+     */
+    public function uploadDir(string $dir, string $keyPrefix, ?callable $progress = null): int
+    {
+        $files = [];
+        $total = 0;
+        foreach (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($dir, \FilesystemIterator::SKIP_DOTS)) as $f) {
+            if ($f->isFile() && ! $f->isLink()) {
+                $rel = str_replace('\\', '/', substr($f->getPathname(), strlen($dir) + 1));
+                if (self::safeRelative($rel)) {
+                    $files[] = [$f->getPathname(), $rel, (int) $f->getSize()];
+                    $total += (int) $f->getSize();
+                }
+            }
+        }
+        $done = 0;
+        foreach ($files as [$path, $rel, $size]) {
+            $key = $keyPrefix . $rel;
+            if ($size < 256 * 1024 * 1024) {
+                $md5 = md5_file($path);
+                $fh = fopen($path, 'rb');
+                try {
+                    $this->client()->putObject(['Bucket' => $this->bucket(), 'Key' => $key, 'Body' => $fh, 'ContentLength' => $size, 'ContentMD5' => base64_encode(hex2bin($md5))]);
+                } finally {
+                    is_resource($fh) && fclose($fh);
+                }
+            } else {
+                (new MultipartUploader($this->client(), $path, ['bucket' => $this->bucket(), 'key' => $key, 'part_size' => 64 * 1024 * 1024]))->upload();
+            }
+            $head = $this->client()->headObject(['Bucket' => $this->bucket(), 'Key' => $key]);
+            if ((int) $head['ContentLength'] !== $size) {
+                throw new \RuntimeException('The bucket did not store ' . $rel . ' correctly.');
+            }
+            $done += $size;
+            $progress && $progress($done, $total);
+        }
+
+        return $done;
+    }
+
+    /** Deletes every object below $keyPrefix (which must be an item folder, see itemPrefix()). */
+    public function deletePrefix(string $keyPrefix): void
+    {
+        if (! str_ends_with($keyPrefix, '/') || substr_count(trim(substr($keyPrefix, strlen($this->prefix())), '/'), '/') < 1) {
+            throw new \InvalidArgumentException('Refusing to delete outside an item folder.');
+        }
+        $keys = array_map(fn ($o) => ['Key' => $o['key']], $this->objects($keyPrefix));
+        foreach (array_chunk($keys, 500) as $chunk) {
+            $this->client()->deleteObjects(['Bucket' => $this->bucket(), 'Delete' => ['Objects' => $chunk]]);
+        }
     }
 
     /** AC folder names: letters, digits, spaces and a few symbols; never path tricks. */

@@ -4,7 +4,7 @@ A Pelican plugin for **Assetto Corsa** servers that lets you add mods and set up
 
 ## What you can do
 
-- **Add cars, tracks, skins and weather mods.** Drag a zip or a folder onto the page. Before anything is installed, you see what was found and choose what to keep.
+- **Add cars, tracks, skins and weather mods.** Drag a zip or a folder onto the page. Before anything is installed, you see what was found and choose what to keep. When a storage bucket is connected (see "Download links" below), the full mod is saved in the bucket for players to download, and the server only gets the few files it needs to run, which saves a lot of disk space.
 - **See and manage installed content** with preview images, search, and delete buttons.
 - **Set up your server** on one page: server name, password, track, which cars are on the grid, weather and time of day, rain, AI traffic and server add-ons.
 - **Check that your server is ready.** A checklist shows what will stop the server from starting, with a link to fix each problem.

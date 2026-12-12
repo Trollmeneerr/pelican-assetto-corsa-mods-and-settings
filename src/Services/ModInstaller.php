@@ -6,12 +6,14 @@ use AcManager\Support\ArchiveInspector;
 use AcManager\Support\ArchiveScanner;
 use AcManager\Support\Fs;
 use AcManager\Support\JobStore;
+use AcManager\Support\ServerSlim;
 use AcManager\Support\Shell;
 
 /**
  * Two-step install, both steps run in a background process:
  *  prepare(): unpack the uploaded archive on the panel host and work out what is inside (a "plan")
- *  install(): repack each chosen item, send it to the node over the Wings API and unpack it there
+ *  install(): upload each chosen item in full to the content bucket (when set up), strip it to what the game
+ *             server needs, repack it, send it to the node over the Wings API and unpack it there
  */
 final class ModInstaller
 {
@@ -162,8 +164,11 @@ final class ModInstaller
                 } catch (\Throwable) {
                 }
             }
+            // Full item to the bucket (players download it there), only the essentials to the server.
+            $note = $this->toBucket($jobId, $item, $src, $root, $name, $label);
+            $this->jobs->patch($jobId, ['message' => 'Installing ' . $label . ' on the server (' . ($step + 1) . ' of ' . count($todo) . ')']);
             $this->push($wings, $dir, $src, $root, $item['kind'] === 'other' ? '' : $name, $jobId . '-' . $n);
-            $item['result'] = 'Installed';
+            $item['result'] = 'Installed' . ($note !== '' ? ' (' . $note . ')' : '');
             $summary['installed']++;
         }
         unset($item);
@@ -175,6 +180,44 @@ final class ModInstaller
             'progress' => 100,
             'message' => sprintf('%d installed, %d skipped', $summary['installed'], $summary['skipped']),
         ]);
+    }
+
+    /**
+     * Uploads the full item to the content bucket, then strips the local copy down to what the game server needs
+     * (ServerSlim). Without storage, or if the upload fails, nothing is stripped: the server gets the full item.
+     *
+     * @return string a short note for the result line
+     */
+    private function toBucket(string $jobId, array $item, string $src, string $root, string $name, string $label): string
+    {
+        if (! in_array($item['kind'], ['car', 'track', 'weather', 'skin'], true)) {
+            return '';
+        }
+        $s3 = S3Content::fromConfig();
+        if (! $s3->configured()) {
+            return '';
+        }
+        try {
+            $car = $item['kind'] === 'skin' ? (explode('/', $root)[2] ?? null) : null;
+            $prefix = $s3->itemPrefix($item['kind'], $name, $car);
+            if ($item['action'] === 'replace') {
+                $s3->deletePrefix($prefix);
+            }
+            $last = 0;
+            $s3->uploadDir($src, $prefix, function (int $done, int $total) use ($jobId, $label, &$last) {
+                if (time() - $last >= 2) {
+                    $last = time();
+                    $this->jobs->patch($jobId, ['message' => 'Uploading ' . $label . ' to the bucket (' . (int) ($total ? $done * 100 / $total : 100) . '%)']);
+                }
+            });
+        } catch (\Throwable $e) {
+            report($e);
+
+            return 'full files on the server: the upload to the bucket failed';
+        }
+        $saved = ServerSlim::prune($src, $item['kind']);
+
+        return 'full files in the bucket' . ($saved > 0 ? ', ' . self::human($saved) . ' kept off the server' : '');
     }
 
     public static function human(int $bytes): string

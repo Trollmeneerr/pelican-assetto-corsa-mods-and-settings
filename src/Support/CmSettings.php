@@ -50,7 +50,7 @@ final class CmSettings
                 ->maxLength(63)->regex('/^[A-Za-z0-9][A-Za-z0-9._-]{1,62}$/'),
             TextInput::make('key')->label('Access key')
                 ->autocomplete('off')->maxLength(200)->regex('/^\S*$/')
-                ->helperText('A key that can read the bucket. A storage username works too.')
+                ->helperText('A key that can read the bucket (and write it, so new mods are added to it). A storage username works too.')
                 ->required(),
             TextInput::make('secret')->label('Secret key')
                 ->password()->revealable()->autocomplete('new-password')
@@ -96,8 +96,12 @@ final class CmSettings
         } catch (\Throwable) {
             // only for the message
         }
+        $writable = (new S3Content($found + (self::$httpHandler ? ['http_handler' => self::$httpHandler] : [])))->canWrite();
         Notification::make()->title('Storage connected')
-            ->body('Found your content in "' . $found['bucket'] . '/' . $found['prefix'] . '"' . ($count ? ' (' . $count . ' cars)' : '') . '. Now turn on links on a server\'s "Download links" page.')
+            ->body('Found your content in "' . $found['bucket'] . '/' . $found['prefix'] . '"' . ($count ? ' (' . $count . ' cars)' : '') . '. Now turn on links on a server\'s "Download links" page.'
+                . ($writable
+                    ? ' New mods uploaded on the Mods page go to this bucket in full, and the server only gets what it needs.'
+                    : ' This key can only read: new mods uploaded on the Mods page are installed in full on the server and not added to the bucket.'))
             ->success()->persistent()->send();
     }
 
