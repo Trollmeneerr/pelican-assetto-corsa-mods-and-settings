@@ -2,11 +2,14 @@
 
 namespace AcManager\Services;
 
+use Aws\Exception\AwsException;
+use Aws\S3\Exception\S3Exception;
 use Aws\S3\S3Client;
 
 /**
- * Read access to the AC content bucket and write access to its packages folder.
+ * Read-only access to the AC content bucket, used as it is (loose content/cars/<id>/... folders).
  * Settings come from config('assetto-corsa-manager.s3'), see config/assetto-corsa-manager.php.
+ * An admin only enters the endpoint, bucket and key; detect() works out the rest.
  */
 final class S3Content
 {
@@ -28,7 +31,12 @@ final class S3Content
 
     public function configured(): bool
     {
-        return $this->bucket() !== '' && (string) ($this->cfg['key'] ?? '') !== '' && (string) ($this->cfg['secret'] ?? '') !== '';
+        return $this->bucket() !== '' && $this->hasCredentials();
+    }
+
+    public function hasCredentials(): bool
+    {
+        return (string) ($this->cfg['key'] ?? '') !== '' && (string) ($this->cfg['secret'] ?? '') !== '';
     }
 
     public function bucket(): string
@@ -36,21 +44,11 @@ final class S3Content
         return trim((string) ($this->cfg['bucket'] ?? ''));
     }
 
-    public function packagesPrefix(): string
-    {
-        return self::folder((string) ($this->cfg['packages_prefix'] ?? '') ?: 'cm-packages/');
-    }
-
-    public function publicUrl(): string
-    {
-        return rtrim(trim((string) ($this->cfg['public_url'] ?? '')), '/');
-    }
-
     public function client(): S3Client
     {
         if ($this->client === null) {
-            if (! $this->configured()) {
-                throw new \RuntimeException('Content storage is not set up. An admin can fill it in on the plugin settings page.');
+            if (! $this->hasCredentials()) {
+                throw new \RuntimeException('Content storage is not set up. An admin can log in with the storage account on the plugin settings page.');
             }
             $config = [
                 'version' => 'latest',
@@ -63,13 +61,20 @@ final class S3Content
             if ($endpoint !== '') {
                 $config['endpoint'] = $endpoint;
             }
+            if (isset($this->cfg['http_handler']) && is_callable($this->cfg['http_handler'])) {
+                // tests only: a Guzzle-style fake network
+                $config['http_handler'] = new \Aws\Handler\Guzzle\GuzzleHandler(new \GuzzleHttp\Client(['handler' => \GuzzleHttp\HandlerStack::create($this->cfg['http_handler'])]));
+            }
             $this->client = new S3Client($config);
         }
 
         return $this->client;
     }
 
-    /** "content/" if the bucket holds a full AC content folder, "" if cars/ and tracks/ sit at the root, or the configured folder. */
+    /**
+     * Folder that holds cars/, tracks/ and weather/: the saved one (filled in by detect()), else found by
+     * looking at the bucket root, a content/ folder, and one folder deeper (e.g. "assetto-corsa/content/").
+     */
     public function prefix(): string
     {
         if ($this->prefix !== null) {
@@ -79,16 +84,35 @@ final class S3Content
         if ($set !== '' && $set !== '/') {
             return $this->prefix = self::folder($set);
         }
-        $root = $this->folders('');
-        foreach (['content/', 'Content/'] as $p) {
-            if (in_array(rtrim($p, '/'), $root, true)) {
-                return $this->prefix = $p;
+        $found = $this->findContent('', 2);
+        if ($found === null) {
+            throw new \RuntimeException('No cars/, tracks/ or weather/ folder was found in bucket "' . $this->bucket() . '" (also looked in content/ and one folder deeper). Upload your Assetto Corsa content folder to the bucket.');
+        }
+
+        return $this->prefix = $found;
+    }
+
+    private function findContent(string $at, int $depth): ?string
+    {
+        $here = $this->folders($at);
+        $lower = array_map('strtolower', $here);
+        foreach ($here as $i => $name) {
+            if ($lower[$i] === 'content' && array_intersect(self::KINDS, $this->folders($at . $name . '/'))) {
+                return $at . $name . '/';
             }
         }
-        if (array_intersect(['cars', 'tracks', 'weather'], $root)) {
-            return $this->prefix = '';
+        if (array_intersect(self::KINDS, $here)) {
+            return $at;
         }
-        throw new \RuntimeException('No cars/, tracks/ or weather/ folder was found in bucket "' . $this->bucket() . '" (also looked in content/). Set the content folder on the plugin settings page.');
+        if ($depth > 1) {
+            foreach (array_slice($here, 0, 50) as $name) {
+                if (($p = $this->findContent($at . $name . '/', $depth - 1)) !== null) {
+                    return $p;
+                }
+            }
+        }
+
+        return null;
     }
 
     /** @return list<string> folder names directly below $prefix */
@@ -142,7 +166,7 @@ final class S3Content
      *
      * @return array{found:bool,files:list<array{key:string,size:int,etag:string,rel:string}>,archive:?array{key:string,size:int,etag:string},version:string}
      */
-    public function item(string $kind, string $id): array
+    public function item(string $kind, string $id, bool $withVersion = true): array
     {
         if (! in_array($kind, self::KINDS, true) || ! self::validId($id)) {
             throw new \InvalidArgumentException('Invalid item.');
@@ -163,116 +187,134 @@ final class S3Content
         }
         usort($files, fn ($a, $b) => strcmp($a['rel'], $b['rel']));
 
-        return ['found' => $files !== [] || $archive !== null, 'files' => $files, 'archive' => $archive, 'version' => $kind === 'weather' ? '' : $this->version($kind, $files)];
-    }
-
-    /** Short hash of every file's path, size and ETag: changes when the content changes. */
-    public static function fingerprint(array $files): string
-    {
-        $ctx = hash_init('sha1');
-        foreach ($files as $f) {
-            hash_update($ctx, $f['rel'] . "\0" . $f['size'] . "\0" . $f['etag'] . "\n");
-        }
-
-        return substr(hash_final($ctx), 0, 12);
-    }
-
-    public function exists(string $key): bool
-    {
-        return $this->client()->doesObjectExistV2($this->bucket(), $key);
-    }
-
-    /** Writes and removes a tiny file in the packages folder, so a read-only key is caught at setup. */
-    public function checkWrite(): void
-    {
-        $key = $this->packagesPrefix() . '.write-check-' . bin2hex(random_bytes(4));
-        $this->client()->putObject(['Bucket' => $this->bucket(), 'Key' => $key, 'Body' => 'ok']);
-        $this->client()->deleteObject(['Bucket' => $this->bucket(), 'Key' => $key]);
-    }
-
-    private const POLICY_SID = 'AcManagerPublicPackages';
-
-    public function packagesArePublic(): bool
-    {
-        foreach ($this->policy()['Statement'] ?? [] as $st) {
-            if (($st['Sid'] ?? '') === self::POLICY_SID) {
-                return true;
-            }
-        }
-
-        return false;
+        return ['found' => $files !== [] || $archive !== null, 'files' => $files, 'archive' => $archive, 'version' => $kind === 'weather' || ! $withVersion ? '' : $this->version($kind, $files)];
     }
 
     /**
-     * Adds or removes one bucket-policy statement: anonymous s3:GetObject on the packages folder only.
-     * Other statements in the policy are kept as they are.
+     * Turns what an admin may paste ("s3.example.com", "https://s3.example.com/my-bucket/") into an endpoint
+     * URL and, when the address carries one, a bucket name.
+     *
+     * @return array{0:string,1:string} endpoint, bucket from the path ('' when none)
      */
-    public function setPackagesPublic(bool $public): void
+    public static function normalizeEndpoint(string $address): array
     {
-        try {
-            $policy = $this->policy();
-        } catch (\Throwable $e) {
-            if (! $public) {
-                return;   // nothing of ours to remove if the policy can't even be read
-            }
-            throw $e;
+        $address = trim($address);
+        if ($address === '') {
+            return ['', ''];
         }
-        $statements = array_values(array_filter((array) ($policy['Statement'] ?? []), fn ($st) => ($st['Sid'] ?? '') !== self::POLICY_SID));
-        $had = count($statements) !== count((array) ($policy['Statement'] ?? []));
-        if (! $public && ! $had) {
-            return;
+        if (! preg_match('#^https?://#i', $address)) {
+            $address = 'https://' . $address;
         }
-        if ($public) {
-            $statements[] = [
-                'Sid' => self::POLICY_SID,
-                'Effect' => 'Allow',
-                'Principal' => ['AWS' => ['*']],
-                'Action' => ['s3:GetObject'],
-                'Resource' => ['arn:aws:s3:::' . $this->bucket() . '/' . $this->packagesPrefix() . '*'],
-            ];
+        $parts = parse_url($address);
+        if (! is_array($parts) || empty($parts['host']) || isset($parts['user']) || isset($parts['pass'])) {
+            throw new \InvalidArgumentException('The endpoint is not a valid web address.');
         }
-        if ($statements === []) {
-            $this->client()->deleteBucketPolicy(['Bucket' => $this->bucket()]);
+        $host = str_contains($parts['host'], ':') && ! str_starts_with($parts['host'], '[') ? '[' . $parts['host'] . ']' : $parts['host'];
+        $bucket = explode('/', trim((string) ($parts['path'] ?? ''), '/'))[0];
 
-            return;
-        }
-        $this->client()->putBucketPolicy([
-            'Bucket' => $this->bucket(),
-            'Policy' => json_encode(['Version' => $policy['Version'] ?? '2012-10-17', 'Statement' => $statements], JSON_UNESCAPED_SLASHES),
-        ]);
+        return [strtolower($parts['scheme']) . '://' . strtolower($host) . (isset($parts['port']) ? ':' . $parts['port'] : ''), $bucket];
     }
 
-    private function policy(): array
+    /**
+     * Checks the endpoint, bucket and key, and works out everything else: region, URL style and the folder
+     * that holds cars/, tracks/ and weather/. Nothing is saved here.
+     *
+     * @return array{endpoint:string,bucket:string,key:string,secret:string,region:string,path_style:bool,prefix:string}
+     */
+    public static function detect(string $endpoint, string $bucket, string $key, string $secret, ?callable $httpHandler = null): array
     {
-        try {
-            $raw = (string) $this->client()->getBucketPolicy(['Bucket' => $this->bucket()])['Policy'];
-        } catch (\Aws\S3\Exception\S3Exception $e) {
-            if (in_array($e->getAwsErrorCode(), ['NoSuchBucketPolicy', 'NoSuchPolicy'], true) || $e->getStatusCode() === 404) {
-                return [];
+        [$endpoint, $fromPath] = self::normalizeEndpoint($endpoint);
+        $bucket = trim($bucket) !== '' ? trim($bucket) : $fromPath;
+        if ($bucket === '') {
+            throw new \InvalidArgumentException('Fill in the bucket that holds your Assetto Corsa content.');
+        }
+        if (trim($key) === '' || trim($secret) === '') {
+            throw new \InvalidArgumentException('Fill in the access key and secret key (a storage username and password also work).');
+        }
+        $base = ['endpoint' => $endpoint, 'bucket' => $bucket, 'key' => trim($key), 'secret' => trim($secret)]
+            + ($httpHandler ? ['http_handler' => $httpHandler] : []);
+        $where = $endpoint !== '' ? $endpoint : 'AWS S3';
+
+        $found = null;
+        $firstError = null;   // the first URL style's error is the one worth showing
+        $notFound = false;
+        // Path-style (https://host/bucket) is what RustFS, MinIO and most self-hosted storage use; try it first.
+        foreach ($endpoint !== '' ? [true, false] : [false, true] as $pathStyle) {
+            $region = 'us-east-1';
+            for ($attempt = 0; $attempt < 2; $attempt++) {
+                $s3 = new self($base + ['region' => $region, 'path_style' => $pathStyle]);
+                try {
+                    $head = $s3->client()->headBucket(['Bucket' => $bucket, '@http' => ['connect_timeout' => 5, 'timeout' => 15]]);
+                    $region = self::regionFrom((array) ($head['@metadata']['headers'] ?? [])) ?? $s3->locationOr($region);
+                    $found = ['region' => $region, 'path_style' => $pathStyle];
+                    break 2;
+                } catch (S3Exception $e) {
+                    $firstError ??= $e;
+                    $notFound = $notFound || $e->getStatusCode() === 404;
+                    $hinted = self::regionFrom((array) ($e->getResponse()?->getHeaders() ?? []));
+                    if ($hinted !== null && $hinted !== $region) {
+                        $region = $hinted;   // AWS tells us the right region; ask again there
+
+                        continue;
+                    }
+                    if (in_array($e->getStatusCode(), [401, 403], true)) {
+                        throw new \RuntimeException('The storage at ' . $where . ' refused the key: the access key or secret is wrong, or this key may not read bucket "' . $bucket . '".');
+                    }
+                    break;   // e.g. 404 here; the other URL style may still work
+                } catch (\Throwable $e) {
+                    $firstError ??= $e;
+                    break;
+                }
             }
-            throw $e;
         }
-        $data = json_decode($raw, true);
-        if (! is_array($data)) {
-            return [];
-        }
-        if (isset($data['Statement']['Effect'])) {
-            $data['Statement'] = [$data['Statement']];   // a single statement may be written without a list
+        if ($found === null) {
+            if ($notFound) {
+                throw new \RuntimeException('Bucket "' . $bucket . '" was not found at ' . $where . '.');
+            }
+            throw new \RuntimeException('Could not reach the storage at ' . $where . ' (' . self::short($firstError) . '). Check the endpoint address.');
         }
 
-        return $data;
+        $s3 = new self($base + $found);
+
+        return ['endpoint' => $endpoint, 'bucket' => $bucket, 'key' => trim($key), 'secret' => trim($secret), 'region' => $found['region'], 'path_style' => $found['path_style'], 'prefix' => $s3->prefix()];
     }
 
-    /** Download URL players get for a package key. */
-    public function urlFor(string $key, ?string $proxyBase = null): string
+    private static function regionFrom(array $headers): ?string
     {
-        $path = implode('/', array_map('rawurlencode', explode('/', $key)));
-        $public = $this->publicUrl();
-        if ($public !== '') {
-            return $public . '/' . $path;   // the public URL points at the bucket itself
+        foreach ($headers as $name => $value) {
+            if (strtolower((string) $name) === 'x-amz-bucket-region') {
+                $value = trim((string) (is_array($value) ? ($value[0] ?? '') : $value));
+
+                return preg_match('/^[a-z0-9-]{2,40}$/i', $value) ? $value : null;
+            }
         }
 
-        return rtrim((string) $proxyBase, '/') . '/' . substr($path, strlen($this->packagesPrefix()));
+        return null;
+    }
+
+    /** GetBucketLocation as a second source for the region; self-hosted storage often has none. */
+    private function locationOr(string $fallback): string
+    {
+        try {
+            $loc = trim((string) ($this->client()->getBucketLocation(['Bucket' => $this->bucket()])['LocationConstraint'] ?? ''));
+
+            return preg_match('/^[a-z0-9-]{2,40}$/i', $loc) ? $loc : $fallback;
+        } catch (\Throwable) {
+            return $fallback;
+        }
+    }
+
+    private static function short(?\Throwable $e): string
+    {
+        if ($e === null) {
+            return 'no answer';
+        }
+        $msg = $e instanceof AwsException ? ($e->getAwsErrorMessage() ?: $e->getAwsErrorCode() ?: '') : '';
+        if ($msg === '') {
+            $msg = $e->getPrevious()?->getMessage() ?: $e->getMessage();
+        }
+
+        return mb_substr(trim(preg_replace('/\s+/', ' ', (string) $msg)), 0, 160);
     }
 
     /** AC folder names: letters, digits, spaces and a few symbols; never path tricks. */

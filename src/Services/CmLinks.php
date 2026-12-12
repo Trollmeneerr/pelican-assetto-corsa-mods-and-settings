@@ -11,8 +11,9 @@ use Symfony\Component\Yaml\Yaml;
 /**
  * Content Manager download links for one server.
  *
- * Works out which cars, skins, track and weather the server uses, finds them in the content bucket, makes
- * sure each has a zip (CmPackager), and writes cfg/cm_content/content.json. AssettoServer only passes cars,
+ * Works out which cars, skins, track and weather the server uses, finds them in the content bucket and writes
+ * cfg/cm_content/content.json with a panel download link for each. Nothing is zipped ahead of time: the link
+ * streams the item as a zip straight from the bucket (CmDownloadController). AssettoServer only passes cars,
  * skins and the track on to Content Manager, so weather links go into the CM server description instead.
  */
 final class CmLinks
@@ -36,17 +37,31 @@ final class CmLinks
 
     /* ------------------------------------------------------------------ per-server state on the panel disk */
 
+    /** Folder for writing (created when missing). Reads use path(), so unknown ids never create folders. */
     public function dir(): string
     {
-        $dir = storage_path('app/ac-manager/' . $this->uuid . '/cm-links');
+        $dir = $this->path();
         @mkdir($dir, 0700, true);
 
         return $dir;
     }
 
+    public function path(): string
+    {
+        return storage_path('app/ac-manager/' . $this->uuid . '/cm-links');
+    }
+
     public function isEnabled(): bool
     {
-        return is_file($this->dir() . '/enabled');
+        return is_file($this->path() . '/enabled');
+    }
+
+    /** The saved token, or '' when there is none yet. Never creates one. */
+    public function savedToken(): string
+    {
+        $token = trim((string) @file_get_contents($this->path() . '/token'));
+
+        return preg_match('/^[a-f0-9]{64}$/', $token) ? $token : '';
     }
 
     public function setEnabled(bool $on): void
@@ -57,7 +72,7 @@ final class CmLinks
     /** @return array<string, mixed> */
     public function state(): array
     {
-        $data = @json_decode((string) @file_get_contents($this->dir() . '/state.json'), true);
+        $data = @json_decode((string) @file_get_contents($this->path() . '/state.json'), true);
 
         return is_array($data) ? $data : [];
     }
@@ -73,7 +88,7 @@ final class CmLinks
         return $data;
     }
 
-    /** Secret part of the panel download URLs (only used when no public storage URL is set). */
+    /** Secret part of the panel download URLs. */
     public function token(bool $rotate = false): string
     {
         $file = $this->dir() . '/token';
@@ -122,24 +137,52 @@ final class CmLinks
 
     /* ------------------------------------------------------------------ the run */
 
+    /** Download URL for an item: <base>/<kind>/<id>.zip, skins <base>/skins/<car>/<skin>.zip. */
+    public static function urlFor(string $base, string $kind, string $id, ?string $skin = null, string $ext = 'zip'): string
+    {
+        $path = $skin === null ? $kind . '/' . rawurlencode($id) : 'skins/' . rawurlencode($id) . '/' . rawurlencode($skin);
+
+        return rtrim($base, '/') . '/' . $path . '.' . $ext;
+    }
+
+    /** Key of an item in the "served" list (what the download route may hand out). */
+    public static function servedKey(string $kind, string $id, ?string $skin = null): string
+    {
+        return $skin === null ? $kind . '/' . $id : 'skins/' . $id . '/' . $skin;
+    }
+
     /**
-     * Scans, builds missing zips (unless $build is false) and writes the links to the server.
+     * Scans the bucket for what the server uses and writes the links to the server.
      *
      * @return array{items:list<array>,changed:bool,warnings:list<string>}
      */
-    public function run(WingsClient $wings, S3Content $s3, bool $build = true, ?callable $progress = null): array
+    public function run(WingsClient $wings, S3Content $s3, ?callable $progress = null): array
     {
         $progress ??= fn (string $m) => null;
-        $packager = new CmPackager($s3);
-        $proxy = $this->proxyBase();
+        $base = $this->proxyBase();
         $used = self::used($wings);
         $prefix = $s3->prefix();
         $warnings = [];
         $items = [];
+        $served = [];
         $content = [self::MARKER_KEY => self::MARKER];
 
-        $link = function (string $key) use ($s3, $proxy) {
-            return $s3->urlFor($key, $proxy);
+        $link = function (array $item, string $kind, string $id, ?string $skin, array &$row) use ($base, &$served): ?string {
+            if (! $item['found']) {
+                $row += ['status' => 'missing', 'message' => 'Not in the bucket'];
+
+                return null;
+            }
+            if ($item['files'] === [] && $item['archive'] !== null) {
+                $row['size'] = $item['archive']['size'];
+                $ext = strtolower(pathinfo($item['archive']['key'], PATHINFO_EXTENSION));
+                $row += ['status' => 'archive', 'url' => self::urlFor($base, $kind, $id, $skin, $ext), 'message' => 'Archive from the bucket'];
+            } else {
+                $row += ['status' => 'linked', 'url' => self::urlFor($base, $kind, $id, $skin), 'message' => ''];
+            }
+            $served[] = self::servedKey($kind, $id, $skin);
+
+            return $row['url'];
         };
 
         // Cars and their skins
@@ -147,7 +190,7 @@ final class CmLinks
             $progress('Checking car ' . $car);
             $item = $s3->item('cars', $car);
             $row = ['kind' => 'car', 'id' => $car, 'size' => array_sum(array_column($item['files'], 'size'))];
-            $url = $this->resolve($packager, $item, 'cars', $car, null, $item['files'], $build, $link, $progress, $row, $warnings);
+            $url = $link($item, 'cars', $car, null, $row);
             $items[] = $row;
             if ($url === null) {
                 continue;
@@ -157,15 +200,9 @@ final class CmLinks
                 $entry['version'] = $item['version'];
             }
             foreach ($skins as $skin) {
-                $skinFiles = [];
-                foreach ($item['files'] as $f) {
-                    if (str_starts_with($f['rel'], 'skins/' . $skin . '/')) {
-                        $skinFiles[] = ['rel' => substr($f['rel'], strlen('skins/' . $skin . '/'))] + $f;
-                    }
-                }
+                $skinFiles = self::skinFiles($item['files'], $skin);
                 $srow = ['kind' => 'skin', 'id' => $car . ' / ' . $skin, 'size' => array_sum(array_column($skinFiles, 'size'))];
-                $skinItem = ['found' => $skinFiles !== [], 'files' => $skinFiles, 'archive' => null];
-                $surl = $this->resolve($packager, $skinItem, 'skins', $car, $skin, $skinFiles, $build, $link, $progress, $srow, $warnings);
+                $surl = $link(['found' => $skinFiles !== [], 'files' => $skinFiles, 'archive' => null], 'cars', $car, $skin, $srow);
                 $items[] = $srow;
                 if ($surl !== null) {
                     $entry['skins'][$skin] = ['url' => $surl];
@@ -185,7 +222,7 @@ final class CmLinks
             $progress('Checking track ' . $used['track']);
             $item = $s3->item('tracks', $used['track']);
             $row = ['kind' => 'track', 'id' => $used['track'], 'size' => array_sum(array_column($item['files'], 'size'))];
-            $url = $this->resolve($packager, $item, 'tracks', $used['track'], null, $item['files'], $build, $link, $progress, $row, $warnings);
+            $url = $link($item, 'tracks', $used['track'], null, $row);
             $items[] = $row;
             if ($url !== null) {
                 $content['track'] = ['url' => $url] + ($item['version'] !== '' ? ['version' => $item['version']] : []);
@@ -219,13 +256,16 @@ final class CmLinks
                 $progress('Checking weather ' . $id);
                 $item = $s3->item('weather', $id);
                 $row = ['kind' => 'weather', 'id' => $id, 'size' => array_sum(array_column($item['files'], 'size'))];
-                $url = $this->resolve($packager, $item, 'weather', $id, null, $item['files'], $build, $link, $progress, $row, $warnings);
+                $url = $link($item, 'weather', $id, null, $row);
                 $items[] = $row;
                 if ($url !== null) {
                     $weatherLinks[$id] = $url;
                 }
             }
         }
+
+        // Saved before the links reach the server, so they work the moment the server publishes them.
+        $this->patchState(['served' => array_values(array_unique($served))]);
 
         $progress('Writing links to the server');
         $changed = $this->writeContentJson($wings, $content);
@@ -235,59 +275,26 @@ final class CmLinks
             $warnings[] = 'Weather links were not added to the server description: ' . $e->getMessage();
         }
 
-        // Only these package keys may be served by the panel download route.
-        $served = [];
-        foreach ($items as $r) {
-            if (! empty($r['key'])) {
-                $served[] = $r['key'];
-            }
-        }
-        $this->patchState(['served' => $served]);
-
         return ['items' => $items, 'changed' => $changed, 'warnings' => $warnings];
     }
 
-    /** Fills $row (status, url, key, message) and returns the download URL, or null when there is none. */
-    private function resolve(CmPackager $packager, array $item, string $kind, string $id, ?string $skin, array $files, bool $build, callable $link, callable $progress, array &$row, array &$warnings): ?string
+    /**
+     * One skin's files out of a car's file list, with paths relative to the skin folder.
+     *
+     * @param  list<array{key:string,size:int,etag:string,rel:string}>  $carFiles
+     * @return list<array{key:string,size:int,etag:string,rel:string}>
+     */
+    public static function skinFiles(array $carFiles, string $skin): array
     {
-        if (! $item['found']) {
-            $row += ['status' => 'missing', 'message' => 'Not in the bucket'];
-
-            return null;
-        }
-        if ($item['archive'] !== null && $files === []) {
-            $row['size'] = $item['archive']['size'];
-            try {
-                $key = $packager->ensureCopy($kind, $id, $item['archive']);
-            } catch (\Throwable $e) {
-                report($e);
-                $warnings[] = $e->getMessage();
-                $row += ['status' => 'error', 'message' => 'Copying the archive failed (' . class_basename($e) . ')'];
-
-                return null;
+        $out = [];
+        $start = 'skins/' . $skin . '/';
+        foreach ($carFiles as $f) {
+            if (str_starts_with($f['rel'], $start)) {
+                $out[] = ['rel' => substr($f['rel'], strlen($start))] + $f;
             }
-            $row += ['status' => 'prebuilt', 'url' => $link($key), 'key' => $key, 'message' => 'Archive from the bucket'];
-
-            return $row['url'];
         }
-        $key = $packager->key($kind, $id, S3Content::fingerprint($files), $skin);
-        try {
-            if (! $build && ! $packager->exists($key)) {
-                $row += ['status' => 'pending', 'message' => 'Zip not built yet'];
 
-                return null;
-            }
-            $key = $packager->ensure($kind, $id, $files, $skin, $progress);
-        } catch (\Throwable $e) {
-            report($e);
-            $warnings[] = $e->getMessage();
-            $row += ['status' => 'error', 'message' => $e instanceof \RuntimeException ? $e->getMessage() : 'Packaging failed (' . class_basename($e) . ')'];
-
-            return null;
-        }
-        $row += ['status' => 'linked', 'url' => $link($key), 'key' => $key, 'message' => ''];
-
-        return $row['url'];
+        return $out;
     }
 
     /**

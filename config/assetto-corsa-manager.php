@@ -27,24 +27,22 @@ return [
 
     /*
      * Content Manager download links ("Download links" page). The plugin reads your AC content from an
-     * S3-compatible bucket (AWS, MinIO, RustFS, Cloudflare R2, ...), zips each car, skin, track and weather
-     * the server uses, and writes cfg/cm_content/content.json so players can download what they are missing.
-     * Admins can set all of this on the plugin's settings page; that writes these .env values.
+     * S3-compatible bucket (RustFS, MinIO, AWS, Cloudflare R2, ...) exactly as it is: loose folders such as
+     * content/cars/<car>/... Nothing is zipped or stored: when a player downloads a car, skin, track or weather,
+     * the panel streams it to them as a zip straight from the bucket, and cfg/cm_content/content.json points there.
+     * Admins enter the endpoint, bucket and key on the plugin's settings page; the rest is detected and saved here.
      */
     's3' => [
-        // URL the panel uses to reach the storage, e.g. http://minio:9000. Empty = AWS S3.
+        // Address of the storage, e.g. https://s3.example.com. Empty = AWS S3.
         'endpoint' => env('ACM_S3_ENDPOINT', ''),
-        // Web address of the bucket that players download from, e.g. https://s3.example.com/my-bucket or a CDN in front of it.
-        // Empty = players download through the panel (/ac-content/...).
-        'public_url' => env('ACM_S3_PUBLIC_URL', ''),
         'bucket' => env('ACM_S3_BUCKET', ''),
-        'region' => env('ACM_S3_REGION', 'us-east-1'),
+        // Access key and secret (a RustFS / MinIO username and password also work). Only needs to read the bucket.
         'key' => env('ACM_S3_KEY', ''),
         'secret' => env('ACM_S3_SECRET', ''),
+        // Detected when the settings are saved.
+        'region' => env('ACM_S3_REGION', 'us-east-1'),
         'path_style' => (bool) env('ACM_S3_PATH_STYLE', true),
-        // Folder in the bucket that holds cars/, tracks/ and weather/. Empty = detect ("content/" or the bucket root).
+        // Folder in the bucket that holds cars/, tracks/ and weather/. Empty = detect.
         'prefix' => env('ACM_S3_PREFIX', ''),
-        // Folder the built zips are stored in. Only this folder needs to be publicly readable.
-        'packages_prefix' => env('ACM_S3_PACKAGES_PREFIX', 'cm-packages/'),
     ],
 ];

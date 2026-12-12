@@ -74,7 +74,7 @@ class AcLinksPage extends Page
                 ->visible(fn () => $this->canWrite() && $this->links()->isEnabled() && S3Content::fromConfig()->configured())
                 ->action(function () {
                     CmLinks::queue($this->acServer());
-                    Notification::make()->title('Scanning the bucket')->body('Missing zips are built in the background. Big tracks can take a while the first time.')->success()->send();
+                    Notification::make()->title('Scanning the bucket')->body('The links are updated in a few seconds.')->success()->send();
                 }),
             Action::make('restart')
                 ->label('Restart server')
@@ -101,12 +101,12 @@ class AcLinksPage extends Page
                     ->requiresConfirmation()
                     ->modalDescription(fn () => $this->links()->isEnabled()
                         ? 'Links stop updating. The current cfg/cm_content/content.json stays on the server until you delete it.'
-                        : 'The plugin zips what this server uses from the bucket and writes cfg/cm_content/content.json. It updates by itself when you change the track, cars or weather.')
+                        : 'The plugin looks up what this server uses in the bucket and writes cfg/cm_content/content.json. It updates by itself when you change the track, cars or weather.')
                     ->action(fn () => $this->toggle()),
                 Action::make('rotate')
                     ->label('New panel download address')
                     ->icon('tabler-key')
-                    ->visible(fn () => $this->canWrite() && S3Content::fromConfig()->publicUrl() === '' && $this->links()->isEnabled())
+                    ->visible(fn () => $this->canWrite() && $this->links()->isEnabled())
                     ->requiresConfirmation()
                     ->modalDescription('Old download links stop working. The new ones are written to the server; restart it afterwards.')
                     ->action(function () {

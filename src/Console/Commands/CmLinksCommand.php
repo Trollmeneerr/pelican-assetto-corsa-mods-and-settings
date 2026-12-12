@@ -11,9 +11,9 @@ use Illuminate\Support\Facades\Cache;
 
 class CmLinksCommand extends Command
 {
-    protected $signature = 'ac-manager:cm-links {uuid} {--no-build : Only link zips that already exist}';
+    protected $signature = 'ac-manager:cm-links {uuid}';
 
-    protected $description = 'Scan the content bucket, build missing zips and write Content Manager download links for an Assetto Corsa server';
+    protected $description = 'Scan the content bucket and write Content Manager download links for an Assetto Corsa server';
 
     public function handle(): int
     {
@@ -60,7 +60,7 @@ class CmLinksCommand extends Command
         };
 
         try {
-            $result = $links->run(WingsClient::forServer($server), S3Content::fromConfig(), ! $this->option('no-build'), $progress);
+            $result = $links->run(WingsClient::forServer($server), S3Content::fromConfig(), $progress);
             $state = $links->state();
             $links->patchState([
                 'phase' => 'done',
@@ -75,9 +75,9 @@ class CmLinksCommand extends Command
             report($e);
             $links->patchState([
                 'phase' => 'error',
-                'message' => $e instanceof \RuntimeException || $e instanceof \InvalidArgumentException
+                'message' => ($e instanceof \RuntimeException || $e instanceof \InvalidArgumentException) && ! $e instanceof \Aws\Exception\AwsException
                     ? $e->getMessage()
-                    : 'The scan failed (' . class_basename($e) . '). Check the panel log.',
+                    : 'The scan failed (' . ($e instanceof \Aws\Exception\AwsException ? 'storage error ' . ($e->getAwsErrorCode() ?: $e->getStatusCode()) : class_basename($e)) . '). Check the panel log.',
                 'finishedAt' => time(),
             ]);
             $this->error($e->getMessage());

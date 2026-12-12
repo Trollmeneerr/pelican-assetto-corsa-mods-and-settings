@@ -5,14 +5,14 @@ namespace AcManager\Support;
 use AcManager\Services\S3Content;
 use App\Traits\EnvironmentWriterTrait;
 use Filament\Forms\Components\TextInput;
-use Filament\Forms\Components\Toggle;
 use Filament\Notifications\Notification;
-use Filament\Schemas\Components\Section;
 use Filament\Schemas\Components\Text;
 
 /**
- * The plugin's admin settings: where the AC content bucket is and how players reach the zips.
- * Values are stored in the panel's .env (ACM_S3_*). The secret key never goes back to the browser.
+ * The plugin's admin settings: where the AC content bucket is.
+ *
+ * The admin enters the endpoint, the bucket and a key; region, URL style and the content folder are detected
+ * on save. Values are stored in the panel's .env (ACM_S3_*). The secret never goes back to the browser.
  */
 final class CmSettings
 {
@@ -20,98 +20,104 @@ final class CmSettings
 
     private const ENV = [
         'endpoint' => 'ACM_S3_ENDPOINT',
-        'public_url' => 'ACM_S3_PUBLIC_URL',
         'bucket' => 'ACM_S3_BUCKET',
-        'region' => 'ACM_S3_REGION',
         'key' => 'ACM_S3_KEY',
         'secret' => 'ACM_S3_SECRET',
+        'region' => 'ACM_S3_REGION',
         'path_style' => 'ACM_S3_PATH_STYLE',
         'prefix' => 'ACM_S3_PREFIX',
-        'packages_prefix' => 'ACM_S3_PACKAGES_PREFIX',
     ];
+
+    /** Only for tests: replaces the .env writer and the network. */
+    public static ?\Closure $envWriter = null;
+
+    public static ?\Closure $httpHandler = null;
 
     public static function form(): array
     {
         return [
-            Text::make('Players who are missing a car, skin, track or weather can download it from Content Manager. The plugin reads your Assetto Corsa content from an S3-compatible bucket (AWS S3, MinIO, RustFS, Cloudflare R2, ...), zips what each server uses and links it. Turn it on per server on the "Download links" page.'),
-            Section::make('Storage')
-                ->columns(2)
-                ->schema([
-                    TextInput::make('endpoint')->label('Endpoint the panel uses')
-                        ->placeholder('http://minio:9000')
-                        ->helperText('Leave empty for AWS S3.')
-                        ->url()->maxLength(255),
-                    TextInput::make('region')->label('Region')->placeholder('us-east-1')->maxLength(40)
-                        ->regex('/^[A-Za-z0-9-]*$/'),
-                    TextInput::make('bucket')->label('Bucket')->required()->maxLength(63)
-                        ->regex('/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/'),
-                    TextInput::make('prefix')->label('Content folder')
-                        ->placeholder('detect automatically')
-                        ->helperText('Folder holding cars/, tracks/ and weather/. Empty finds "content/" or the bucket root.')
-                        ->maxLength(200)->regex('#^[A-Za-z0-9 _./-]*$#'),
-                    TextInput::make('key')->label('Access key')->required()->maxLength(200)
-                        ->regex('/^\S+$/'),
-                    TextInput::make('secret')->label('Secret key')->password()
-                        ->placeholder(fn () => self::cfg('secret') !== '' ? 'saved, leave empty to keep' : '')
-                        ->helperText('Use a key that can only read this bucket and write its packages folder.')
-                        ->maxLength(200)->regex('/^[^\s"]*$/'),
-                    Toggle::make('path_style')->label('Path-style URLs')
-                        ->helperText('On for MinIO, RustFS and most self-hosted storage.'),
-                ]),
-            Section::make('Downloads for players')
-                ->columns(2)
-                ->schema([
-                    TextInput::make('public_url')->label('Public storage URL')
-                        ->placeholder('https://s3.example.com/my-bucket')
-                        ->helperText('Web address of the bucket itself; players download zips from here. Leave empty to send downloads through the panel instead.')
-                        ->url()->maxLength(255),
-                    TextInput::make('packages_prefix')->label('Packages folder')
-                        ->placeholder('cm-packages/')
-                        ->helperText('Where the zips are stored in the bucket.')
-                        ->maxLength(100)->regex('#^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*/?$#'),
-                    Toggle::make('public_packages')->label('Make the packages folder publicly downloadable')
-                        ->helperText('Adds a bucket policy that lets anyone download files in the packages folder only (no listing). Your other files stay private.')
-                        ->columnSpanFull(),
-                ]),
+            Text::make('Players who are missing a car, skin, track or weather can download it from Content Manager, straight from your bucket. Enter where your Assetto Corsa content is; the plugin finds the rest. Then turn links on per server on its "Download links" page.'),
+            Text::make(fn () => self::status()),
+            TextInput::make('endpoint')->label('Endpoint')
+                ->placeholder('https://s3.example.com')
+                ->helperText('Address of your S3 storage (RustFS, MinIO, R2, ...). Leave empty for AWS S3.')
+                ->maxLength(255)
+                ->regex('#^(https?://)?[A-Za-z0-9.\-\[\]:]+(:\d+)?(/[A-Za-z0-9._-]*)*/?$#'),
+            TextInput::make('bucket')->label('Bucket')
+                ->placeholder('assetto-corsa')
+                ->helperText('The bucket with your content folder (cars/, tracks/, weather/, directly or inside content/).')
+                ->required()
+                ->maxLength(63)->regex('/^[A-Za-z0-9][A-Za-z0-9._-]{1,62}$/'),
+            TextInput::make('key')->label('Access key')
+                ->autocomplete('off')->maxLength(200)->regex('/^\S*$/')
+                ->helperText('A key that can read the bucket. A storage username works too.')
+                ->required(),
+            TextInput::make('secret')->label('Secret key')
+                ->password()->revealable()->autocomplete('new-password')
+                ->placeholder(fn () => self::cfg('secret') !== '' ? 'saved, leave empty to keep' : '')
+                ->maxLength(200)->regex('/^[^\s"]*$/')->notRegex('/\$\{/'),
         ];
     }
 
     public static function data(): array
     {
-        $data = [];
-        foreach (array_keys(self::ENV) as $field) {
-            $data[$field] = $field === 'secret' ? '' : self::cfg($field);
-        }
-        $data['path_style'] = (bool) config('assetto-corsa-manager.s3.path_style', true);
-        $data['packages_prefix'] = $data['packages_prefix'] ?: 'cm-packages/';
-        $data['region'] = $data['region'] ?: 'us-east-1';
-        try {
-            $s3 = S3Content::fromConfig();
-            $data['public_packages'] = $s3->configured() && $s3->packagesArePublic();
-        } catch (\Throwable) {
-            $data['public_packages'] = false;
-        }
-
-        return $data;
+        return [
+            'endpoint' => self::cfg('endpoint'),
+            'bucket' => self::cfg('bucket'),
+            'key' => self::cfg('key'),
+            'secret' => '',
+        ];
     }
 
     public static function save(array $data): void
     {
+        $secret = trim((string) ($data['secret'] ?? ''));
+        try {
+            $found = S3Content::detect(
+                (string) ($data['endpoint'] ?? ''),
+                (string) ($data['bucket'] ?? ''),
+                (string) ($data['key'] ?? ''),
+                $secret !== '' ? $secret : self::cfg('secret'),
+                self::$httpHandler,
+            );
+        } catch (\Throwable $e) {
+            // Nothing is saved, so a typo never breaks a working setup.
+            Notification::make()->title('Not saved: could not read the bucket')
+                ->body(mb_substr($e->getMessage(), 0, 500))
+                ->danger()->persistent()->send();
+
+            return;
+        }
+
+        self::write($found);
+        $count = 0;
+        try {
+            $count = count((new S3Content($found + (self::$httpHandler ? ['http_handler' => self::$httpHandler] : [])))->folders($found['prefix'] . 'cars/'));
+        } catch (\Throwable) {
+            // only for the message
+        }
+        Notification::make()->title('Storage connected')
+            ->body('Found your content in "' . $found['bucket'] . '/' . $found['prefix'] . '"' . ($count ? ' (' . $count . ' cars)' : '') . '. Now turn on links on a server\'s "Download links" page.')
+            ->success()->persistent()->send();
+    }
+
+    /** Writes the given fields to .env and applies them to this request. */
+    private static function write(array $fields): void
+    {
         $values = [];
         foreach (self::ENV as $field => $env) {
-            $value = $data[$field] ?? '';
-            if ($field === 'secret' && trim((string) $value) === '') {
-                continue;   // keep the saved secret
-            }
-            $value = $field === 'path_style' ? ($value ? 'true' : 'false') : trim((string) $value);
-            if (preg_match('/[\r\n]/', $value)) {
+            if (! array_key_exists($field, $fields)) {
                 continue;
+            }
+            $value = $field === 'path_style' ? ($fields[$field] ? 'true' : 'false') : trim((string) $fields[$field]);
+            // .env values are written in double quotes: no line breaks, no quotes, no ${...} interpolation
+            if (preg_match('/[\r\n"]/', $value) || str_contains($value, '${')) {
+                throw new \InvalidArgumentException('Invalid characters in ' . $field . '.');
             }
             $values[$env] = $value;
         }
-        (new self)->writeToEnvironment($values);
+        self::$envWriter ? (self::$envWriter)($values) : (new self)->writeToEnvironment($values);
 
-        // Use the new values in this request too.
         $cfg = (array) config('assetto-corsa-manager.s3', []);
         foreach (self::ENV as $field => $env) {
             if (array_key_exists($env, $values)) {
@@ -119,20 +125,17 @@ final class CmSettings
             }
         }
         config(['assetto-corsa-manager.s3' => $cfg]);
+    }
 
-        try {
-            $s3 = new S3Content($cfg);
-            $prefix = $s3->prefix();
-            $s3->checkWrite();
-            $s3->setPackagesPublic((bool) ($data['public_packages'] ?? false));
-            Notification::make()->title('Storage connected')
-                ->body('Content found in "' . ($prefix === '' ? '/' : $prefix) . '". Turn on links per server on its "Download links" page.')
-                ->success()->send();
-        } catch (\Throwable $e) {
-            Notification::make()->title('Saved, but the storage check failed')
-                ->body(mb_substr($e->getMessage(), 0, 400))
-                ->danger()->persistent()->send();
+    private static function status(): string
+    {
+        $s3 = S3Content::fromConfig();
+        if (! $s3->configured()) {
+            return 'Status: not connected yet.';
         }
+
+        return 'Status: reading bucket "' . $s3->bucket() . '" at ' . (self::cfg('endpoint') !== '' ? self::cfg('endpoint') : 'AWS S3')
+            . (self::cfg('prefix') !== '' ? ', content in "' . self::cfg('prefix') . '"' : '') . '.';
     }
 
     private static function cfg(string $field): string

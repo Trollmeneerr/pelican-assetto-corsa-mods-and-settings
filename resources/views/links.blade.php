@@ -3,8 +3,7 @@
         $v = $this->viewState();
         $status = fn ($s) => match ($s) {
             'linked' => ['Linked', 'success', 'tabler-link'],
-            'prebuilt' => ['Linked (bucket archive)', 'success', 'tabler-file-zip'],
-            'pending' => ['Zip not built yet', 'warning', 'tabler-clock'],
+            'archive', 'prebuilt' => ['Linked (bucket archive)', 'success', 'tabler-file-zip'],
             'missing' => ['Not in bucket', 'danger', 'tabler-alert-triangle'],
             'error' => ['Failed', 'danger', 'tabler-x'],
             default => [$s, 'gray', null],
@@ -18,15 +17,15 @@
             <x-filament::section icon="tabler-database-off" icon-color="warning" heading="Content storage is not set up">
                 <p style="margin:0;font-size:.9rem">
                     @if ($v['isAdmin'])
-                        Open <strong>Admin › Plugins</strong>, then the settings of “Assetto Corsa Mods &amp; Server Settings”, and fill in your S3 bucket.
+                        Open <strong>Admin › Plugins</strong>, then the settings of “Assetto Corsa Mods &amp; Server Settings”, and enter your storage endpoint, bucket and key. Everything else is found automatically.
                     @else
-                        Ask a panel admin to connect the Assetto Corsa content bucket in the plugin settings.
+                        Ask a panel admin to connect the content bucket in the plugin settings.
                     @endif
                 </p>
             </x-filament::section>
         @elseif (! $v['enabled'])
             <x-filament::section icon="tabler-link-off" heading="Download links are off for this server">
-                <p style="margin:0;font-size:.9rem">Turn them on under <strong>More</strong>. The plugin then zips the cars, skins, track and weather this server uses from the bucket, and keeps the links up to date when you change them.</p>
+                <p style="margin:0;font-size:.9rem">Turn them on under <strong>More</strong>. The plugin then links the cars, skins, track and weather this server uses straight from the bucket (players get them as a zip, nothing is stored), and keeps the links up to date when you change them.</p>
             </x-filament::section>
         @else
             @if ($v['restartNeeded'])
@@ -44,7 +43,7 @@
                         <x-filament::badge color="danger" icon="tabler-alert-triangle">Scan failed</x-filament::badge>
                         <span style="font-size:.85rem">{{ $v['message'] }}</span>
                     @elseif ($v['finishedAt'])
-                        <x-filament::badge color="success" icon="tabler-circle-check">{{ ($v['counts']['linked'] ?? 0) + ($v['counts']['prebuilt'] ?? 0) }} linked</x-filament::badge>
+                        <x-filament::badge color="success" icon="tabler-circle-check">{{ ($v['counts']['linked'] ?? 0) + ($v['counts']['archive'] ?? 0) + ($v['counts']['prebuilt'] ?? 0) }} linked</x-filament::badge>
                         @if ($v['counts']['missing'] ?? 0)
                             <x-filament::badge color="danger" icon="tabler-alert-triangle">{{ $v['counts']['missing'] }} not in bucket</x-filament::badge>
                         @endif

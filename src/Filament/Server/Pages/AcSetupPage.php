@@ -888,14 +888,14 @@ class AcSetupPage extends Page implements HasForms
         if ($links->isEnabled() && S3Content::fromConfig()->configured()) {
             if ($restart) {
                 try {
-                    // Link zips that already exist now, so the restart below already serves them.
-                    $links->run(WingsClient::forServer($server), S3Content::fromConfig(), build: false);
+                    // Write the new links now (only a bucket listing), so the restart below already serves them.
+                    $links->run(WingsClient::forServer($server), S3Content::fromConfig());
                     $links->patchState(['restartNeeded' => false]);
                 } catch (\Throwable $e) {
                     report($e);
                 }
             }
-            CmLinks::queue($server);
+            CmLinks::queue($server);   // also refreshes the list on the "Download links" page
         }
 
         if ($restart) {
