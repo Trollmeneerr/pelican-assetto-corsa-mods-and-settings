@@ -1,0 +1,14 @@
+{
+    "id": "assetto-corsa-manager",
+    "name": "Assetto Corsa Mods & Server Settings",
+    "author": "Refrigerator",
+    "version": "4.0.0",
+    "description": "Upload cars, tracks, skins and weather (archives or whole folders, up to 40 GB) with a review step, and edit the server, grid, weather, AI traffic and plugins in native Pelican pages, for the Assetto Corsa (Freeroam + AI) egg.",
+    "category": "plugin",
+    "namespace": "AcManager",
+    "class": "AcManagerPlugin",
+    "panels": [
+        "server"
+    ],
+    "api_version": 1
+}
