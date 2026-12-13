@@ -6,6 +6,7 @@ use AcManager\Filament\Server\Pages\Concerns\InteractsWithAcServer;
 use AcManager\Services\CmLinks;
 use AcManager\Services\S3Content;
 use AcManager\Services\WingsClient;
+use AcManager\Support\LabeledActions;
 use Filament\Actions\Action;
 use Filament\Actions\ActionGroup;
 use Filament\Notifications\Notification;
@@ -67,7 +68,7 @@ class AcLinksPage extends Page
 
     protected function getHeaderActions(): array
     {
-        return [
+        return LabeledActions::header([
             Action::make('scan')
                 ->label('Scan & link now')
                 ->icon('tabler-refresh')
@@ -115,7 +116,7 @@ class AcLinksPage extends Page
                         Notification::make()->title('New download address made')->success()->send();
                     }),
             ])->icon('tabler-dots-vertical')->color('gray')->label('More'),
-        ];
+        ]);
     }
 
     protected function toggle(): void

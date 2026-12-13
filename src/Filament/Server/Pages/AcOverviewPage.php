@@ -5,6 +5,7 @@ namespace AcManager\Filament\Server\Pages;
 use AcManager\Filament\Server\Pages\Concerns\InteractsWithAcServer;
 use AcManager\Services\ServerConfig;
 use AcManager\Services\WingsClient;
+use AcManager\Support\LabeledActions;
 use Filament\Actions\Action;
 use Filament\Notifications\Notification;
 use Filament\Pages\Page;
@@ -177,7 +178,7 @@ class AcOverviewPage extends Page
 
     protected function getHeaderActions(): array
     {
-        return [
+        return LabeledActions::header([
             Action::make('join')
                 ->label('Join in Content Manager')
                 ->icon('tabler-player-play')
@@ -205,7 +206,7 @@ class AcOverviewPage extends Page
                         Notification::make()->title('Restart failed')->body('The game server node did not answer.')->danger()->send();
                     }
                 }),
-        ];
+        ]);
     }
 
     /** Shortcut cards at the bottom of the page. */

@@ -10,6 +10,7 @@ use AcManager\Services\S3Content;
 use AcManager\Services\ServerConfig;
 use AcManager\Services\WingsClient;
 use AcManager\Support\EntryList;
+use AcManager\Support\LabeledActions;
 use Filament\Actions\Action;
 use Filament\Forms\Components\CheckboxList;
 use Filament\Forms\Components\CodeEditor;
@@ -835,7 +836,7 @@ class AcSetupPage extends Page implements HasForms
 
     protected function getHeaderActions(): array
     {
-        return [
+        return LabeledActions::header([
             Action::make('save')
                 ->label('Save')
                 ->icon('tabler-device-floppy')
@@ -860,7 +861,7 @@ class AcSetupPage extends Page implements HasForms
                     $this->acCatalog = null;
                     $this->loadConfig();
                 }),
-        ];
+        ]);
     }
 
     public function save(bool $restart = false): void

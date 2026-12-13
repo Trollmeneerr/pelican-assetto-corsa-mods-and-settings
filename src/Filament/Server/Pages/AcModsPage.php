@@ -10,6 +10,7 @@ use AcManager\Services\ModInstaller;
 use AcManager\Services\PanelCache;
 use AcManager\Services\WingsClient;
 use AcManager\Support\Fs;
+use AcManager\Support\LabeledActions;
 use Filament\Actions\Action;
 use Filament\Actions\ActionGroup;
 use Filament\Actions\BulkAction;
@@ -308,7 +309,7 @@ class AcModsPage extends Page implements HasTable
 
     protected function getHeaderActions(): array
     {
-        return [
+        return LabeledActions::header([
             Action::make('rescan')
                 ->label('Rescan')
                 ->icon('tabler-refresh')
@@ -361,7 +362,7 @@ class AcModsPage extends Page implements HasTable
                         }
                     }),
             ])->icon('tabler-dots-vertical')->color('gray')->label('More'),
-        ];
+        ]);
     }
 
     /* ------------------------------------------------------------------ upload jobs */
