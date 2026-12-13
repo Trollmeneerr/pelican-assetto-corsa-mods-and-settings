@@ -75,7 +75,8 @@ final class ServerSlim
         // layout folder. pit_lane.ai, ideal_line.ai and ray.opt are client-only.
         $folder = $n === 2 ? $p[0] : ($n === 3 ? $p[1] : '');
         if ($folder === 'data') {
-            return str_ends_with($last, '.ini');
+            // surfaces.ini.disabled / .bak: the Setup page's track-checksum bypass moves surfaces.ini there and back
+            return str_ends_with($last, '.ini') || in_array($last, ['surfaces.ini.disabled', 'surfaces.ini.bak'], true);
         }
         if ($folder === 'ai') {
             return str_starts_with($last, 'fast_lane') || $last === 'config.yml';
