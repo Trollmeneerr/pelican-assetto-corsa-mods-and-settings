@@ -176,15 +176,18 @@ final class S3Content
         $base = $this->prefix() . $kind . '/' . $id;
         $files = [];
         $archive = null;
-        foreach ($this->objects($base) as $o) {
-            $rest = substr($o['key'], strlen($base));
-            if (str_starts_with($rest, '/')) {
-                $rel = substr($rest, 1);
-                if ($rel !== '' && ! str_ends_with($rel, '/') && self::safeRelative($rel)) {
-                    $files[] = $o + ['rel' => $rel];
-                }
-            } elseif ($rest !== '' && $archive === null && preg_match('/^\.(' . implode('|', self::ARCHIVE_EXT) . ')$/i', $rest)) {
+        // List the folder itself ("cars/ks/"), not "cars/ks", which would also walk every "cars/ks_*" item.
+        foreach ($this->objects($base . '/') as $o) {
+            $rel = substr($o['key'], strlen($base) + 1);
+            if ($rel !== '' && ! str_ends_with($rel, '/') && self::safeRelative($rel)) {
+                $files[] = $o + ['rel' => $rel];
+            }
+        }
+        // An archive next to the folder: "cars/<id>.zip" (only keys starting with "<id>." are listed).
+        foreach ($this->objects($base . '.', 1000) as $o) {
+            if (preg_match('/^\.(' . implode('|', self::ARCHIVE_EXT) . ')$/i', substr($o['key'], strlen($base)))) {
                 $archive = $o;
+                break;
             }
         }
         usort($files, fn ($a, $b) => strcmp($a['rel'], $b['rel']));
