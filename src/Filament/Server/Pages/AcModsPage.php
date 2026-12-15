@@ -4,11 +4,15 @@ namespace AcManager\Filament\Server\Pages;
 
 use AcManager\Filament\Server\Pages\Concerns\InteractsWithAcServer;
 use AcManager\Services\Catalog;
+use AcManager\Services\CmLinks;
 use AcManager\Services\ContentJobs;
 use AcManager\Services\ModCatalog;
 use AcManager\Services\ModInstaller;
 use AcManager\Services\PanelCache;
+use AcManager\Services\S3Content;
+use AcManager\Services\ServerConfig;
 use AcManager\Services\WingsClient;
+use AcManager\Support\EntryList;
 use AcManager\Support\Fs;
 use AcManager\Support\LabeledActions;
 use Filament\Actions\Action;
@@ -188,6 +192,7 @@ class AcModsPage extends Page implements HasTable
                     ->color(fn (string $state) => match ($state) {
                         'On the grid' => 'success',
                         'AI ready' => 'info',
+                        'LAN link' => 'warning',
                         default => 'gray',
                     })
                     ->separator(','),
@@ -207,7 +212,51 @@ class AcModsPage extends Page implements HasTable
                         : 'The folder ' . $record['root'] . '/' . $record['id'] . ' is removed from the game server.')
                     ->action(fn (array $record) => $this->deleteItems([$record])),
             ])
-            ->toolbarActions([
+            // Ticked rows can be on other table pages, so look them up in the whole list.
+            // "Select all" covers the rows on the current page and reports only what was unticked again.
+            ->resolveSelectedRecordsUsing(fn (array $keys, array $deselectedKeys, bool $isTrackingDeselectedKeys): Collection => $isTrackingDeselectedKeys
+                ? collect($this->getTableRecords()->items())->except($deselectedKeys)
+                : collect($this->rows())->only($keys))
+            ->toolbarActions(LabeledActions::header([
+                BulkAction::make('addToGrid')
+                    ->label('Add to grid')
+                    ->icon('tabler-plus')
+                    ->visible(fn () => $this->activeTab === 'cars' && $this->canWrite())
+                    ->modalHeading('Add the selected cars to the grid')
+                    ->modalDescription('The slots are added to the entry list on the server right away. Restart the server to apply them.')
+                    ->modalSubmitActionLabel('Add')
+                    ->schema([
+                        TextInput::make('qty')->label('Slots per car')->integer()->minValue(1)->maxValue(200)->default(1)->required(),
+                        Select::make('role')->label('Slot type')->options(EntryList::ROLES)->default('player')->native(false)->selectablePlaceholder(false)->required(),
+                        Select::make('skins')->label('Skins')->options(['random' => 'Random', 'first' => 'First skin'])->default('random')->native(false)->selectablePlaceholder(false)->required(),
+                    ])
+                    ->action(fn (Collection $records, array $data) => $this->addToGrid($records, $data))
+                    ->deselectRecordsAfterCompletion(),
+                BulkAction::make('removeFromGrid')
+                    ->label('Remove from grid')
+                    ->icon('tabler-minus')
+                    ->color('gray')
+                    ->visible(fn () => $this->activeTab === 'cars' && $this->canWrite())
+                    ->requiresConfirmation()
+                    ->modalDescription('Every grid slot with one of the selected cars is removed from the entry list. The cars stay installed.')
+                    ->action(fn (Collection $records) => $this->removeFromGrid($records))
+                    ->deselectRecordsAfterCompletion(),
+                BulkAction::make('useLanLink')
+                    ->label('Use LAN link')
+                    ->icon('tabler-home-link')
+                    ->color('gray')
+                    ->visible(fn () => $this->canSwitchLinks() && CmLinks::lanPanelUrl() !== '')
+                    ->requiresConfirmation()
+                    ->modalDescription('Only players on your own network can download the selected items after this. Everyone else needs the public link.')
+                    ->action(fn (Collection $records) => $this->switchLinks($records, true))
+                    ->deselectRecordsAfterCompletion(),
+                BulkAction::make('usePublicLink')
+                    ->label('Use public link')
+                    ->icon('tabler-world')
+                    ->color('gray')
+                    ->visible(fn () => $this->canSwitchLinks())
+                    ->action(fn (Collection $records) => $this->switchLinks($records, false))
+                    ->deselectRecordsAfterCompletion(),
                 BulkAction::make('deleteSelected')
                     ->label('Delete selected')
                     ->icon('tabler-trash')
@@ -215,8 +264,9 @@ class AcModsPage extends Page implements HasTable
                     ->visible(fn () => $this->canDelete())
                     ->requiresConfirmation()
                     ->modalDescription('The selected folders are removed from the game server.')
-                    ->action(fn (Collection $records) => $this->deleteItems($records->all())),
-            ])
+                    ->action(fn (Collection $records) => $this->deleteItems($records->values()->all()))
+                    ->deselectRecordsAfterCompletion(),
+            ]))
             ->emptyStateIcon('tabler-package-off')
             ->emptyStateHeading(fn () => 'No ' . ($this->activeTab ?? 'cars') . ' installed')
             ->emptyStateDescription('Drop archives or folders in the upload box above.');
@@ -226,6 +276,8 @@ class AcModsPage extends Page implements HasTable
     protected function rows(): array
     {
         $c = $this->catalog();
+        $lan = CmLinks::lanPanelUrl() !== '' ? CmLinks::for($this->acServer())->lanItems() : [];
+        $lanFlag = fn (string $kind, string $id) => in_array(CmLinks::itemKey($kind, $id), $lan, true) ? ['LAN link'] : [];
         $rows = [];
         switch ($this->activeTab) {
             case 'tracks':
@@ -236,7 +288,7 @@ class AcModsPage extends Page implements HasTable
                         'detail' => implode(', ', array_filter([$l['city'] ?? '', $l['country'] ?? '', $l['length'] ?? ''])),
                         'count' => count($t['layouts'] ?? []),
                         'thumb' => $this->trackThumbPath($t),
-                        'flags' => ! empty($t['hasAi']) ? ['AI ready'] : [],
+                        'flags' => [...(! empty($t['hasAi']) ? ['AI ready'] : []), ...$lanFlag('tracks', $t['id'])],
                     ];
                 }
                 break;
@@ -244,7 +296,7 @@ class AcModsPage extends Page implements HasTable
                 foreach ($c['weather'] as $w) {
                     $rows[$w['id']] = [
                         'kind' => 'weather', 'root' => 'content/weather', 'id' => $w['id'], 'name' => $w['raw_name'] ?? $w['name'],
-                        'detail' => '', 'count' => '', 'thumb' => $w['preview'] ?? null, 'flags' => [],
+                        'detail' => '', 'count' => '', 'thumb' => $w['preview'] ?? null, 'flags' => $lanFlag('weather', $w['id']),
                     ];
                 }
                 break;
@@ -255,12 +307,74 @@ class AcModsPage extends Page implements HasTable
                         'detail' => implode(' · ', array_filter([$car['brand'] ?? '', $car['class'] ?? ''])),
                         'count' => count($car['skins'] ?? []),
                         'thumb' => $this->carThumbPath($car),
-                        'flags' => in_array($car['id'], $c['usedCars'], true) ? ['On the grid'] : [],
+                        'flags' => [...(in_array($car['id'], $c['usedCars'], true) ? ['On the grid'] : []), ...$lanFlag('cars', $car['id'])],
                     ];
                 }
         }
 
         return $rows;
+    }
+
+    protected function addToGrid(Collection $records, array $data): void
+    {
+        $ids = $records->pluck('id')->all();
+        $cars = array_values(array_filter($this->catalog()['cars'], fn ($car) => in_array($car['id'], $ids, true)));
+        $role = isset(EntryList::ROLES[$data['role'] ?? '']) ? $data['role'] : 'player';
+        $new = EntryList::newSlots($cars, (int) ($data['qty'] ?? 1), $role, (string) ($data['skins'] ?? 'random'));
+        $this->changeGrid(fn (array $slots) => [...$slots, ...$new], 'Added ' . count($new) . ' slots to the grid');
+    }
+
+    protected function removeFromGrid(Collection $records): void
+    {
+        $ids = $records->pluck('id')->all();
+        $this->changeGrid(fn (array $slots) => array_filter($slots, fn ($slot) => ! in_array($slot['MODEL'] ?? '', $ids, true)), 'Removed the selected cars from the grid');
+    }
+
+    /** Writes a grid change to the server and lets the pages and download links follow. */
+    protected function changeGrid(callable $change, string $done): void
+    {
+        abort_unless($this->canWrite(), 403);
+        $server = $this->acServer();
+        try {
+            $result = (new ServerConfig(WingsClient::forServer($server), $server))->updateGrid($change);
+        } catch (\Throwable $e) {
+            $ours = $e::class === \RuntimeException::class || $e::class === \InvalidArgumentException::class;
+            if (! $ours) {
+                report($e);
+            }
+            Notification::make()->title('Grid not changed')
+                ->body($ours ? $e->getMessage() : 'The game server node did not accept the request (' . class_basename($e) . ').')
+                ->danger()->send();
+
+            return;
+        }
+        PanelCache::forServer($server)->updateUsedCars(EntryList::models($result['slots']));
+        $this->acCatalog = null;
+        CmLinks::queue($server);
+        $this->resetTable();
+        Notification::make()->title($done)
+            ->body(implode("\n", [...$result['warnings'], 'Restart the server to apply the changes.']))
+            ->status($result['warnings'] ? 'warning' : 'success')->send();
+    }
+
+    protected function canSwitchLinks(): bool
+    {
+        return $this->canWrite() && S3Content::fromConfig()->configured();
+    }
+
+    /** Switches the Content Manager download link of the selected items between the LAN and the public address. */
+    protected function switchLinks(Collection $records, bool $lan): void
+    {
+        abort_unless($this->canSwitchLinks() && (! $lan || CmLinks::lanPanelUrl() !== ''), 403);
+        $folder = ['car' => 'cars', 'track' => 'tracks', 'weather' => 'weather'];
+        $links = CmLinks::for($this->acServer());
+        $links->setLan($records->map(fn (array $r) => CmLinks::itemKey($folder[$r['kind']], (string) $r['id']))->values()->all(), $lan);
+        $queued = CmLinks::queue($this->acServer());
+        $this->resetTable();
+        Notification::make()
+            ->title($records->count() . ($records->count() === 1 ? ' item uses' : ' items use') . ($lan ? ' the LAN link' : ' the public link'))
+            ->body($queued ? 'Restart the server when the links are updated, so players get the new address.' : 'Download links are off for this server. The choice is used once you turn them on.')
+            ->success()->send();
     }
 
     /** @param  list<array>  $records */

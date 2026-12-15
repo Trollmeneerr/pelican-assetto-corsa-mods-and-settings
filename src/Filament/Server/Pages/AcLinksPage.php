@@ -104,6 +104,18 @@ class AcLinksPage extends Page
                         ? 'Links stop updating. The current cfg/cm_content/content.json stays on the server until you delete it.'
                         : 'The plugin looks up what this server uses in the bucket and writes cfg/cm_content/content.json. It updates by itself when you change the track, cars or weather.')
                     ->action(fn () => $this->toggle()),
+                Action::make('allLan')
+                    ->label('Switch all to LAN links')
+                    ->icon('tabler-home-link')
+                    ->visible(fn () => $this->canWrite() && $this->links()->isEnabled() && CmLinks::lanPanelUrl() !== '')
+                    ->requiresConfirmation()
+                    ->modalDescription('Everything in the list below gets a link that only works for players on your own network. Restart the server afterwards.')
+                    ->action(fn () => $this->switchAll(true)),
+                Action::make('allPublic')
+                    ->label('Switch all to public links')
+                    ->icon('tabler-world')
+                    ->visible(fn () => $this->canWrite() && $this->links()->isEnabled() && CmLinks::lanPanelUrl() !== '')
+                    ->action(fn () => $this->switchAll(false)),
                 Action::make('rotate')
                     ->label('New panel download address')
                     ->icon('tabler-key')
@@ -117,6 +129,23 @@ class AcLinksPage extends Page
                     }),
             ])->icon('tabler-dots-vertical')->color('gray')->label('More'),
         ]);
+    }
+
+    /** Switches every item in the list between the LAN and the public download address. */
+    protected function switchAll(bool $lan): void
+    {
+        abort_unless($this->canWrite(), 403);
+        $links = $this->links();
+        $folder = ['car' => 'cars', 'track' => 'tracks', 'weather' => 'weather'];   // skins follow their car
+        $keys = [];
+        foreach ((array) ($links->state()['items'] ?? []) as $item) {
+            if (isset($folder[$item['kind']])) {
+                $keys[] = CmLinks::itemKey($folder[$item['kind']], (string) $item['id']);
+            }
+        }
+        $links->setLan($keys, $lan);
+        CmLinks::queue($this->acServer());
+        Notification::make()->title($lan ? 'Switching to LAN links' : 'Switching to public links')->body('The links are updated in a few seconds.')->success()->send();
     }
 
     protected function toggle(): void

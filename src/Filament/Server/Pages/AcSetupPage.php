@@ -12,6 +12,8 @@ use AcManager\Services\WingsClient;
 use AcManager\Support\EntryList;
 use AcManager\Support\LabeledActions;
 use Filament\Actions\Action;
+use Filament\Actions\ActionGroup;
+use Filament\Forms\Components\Checkbox;
 use Filament\Forms\Components\CheckboxList;
 use Filament\Forms\Components\CodeEditor;
 use Filament\Forms\Components\CodeEditor\Enums\Language;
@@ -243,6 +245,7 @@ class AcSetupPage extends Page implements HasForms
         $extra = array_diff_key($e, array_flip(['MODEL', 'SKIN', 'SPECTATOR_MODE', 'AI', 'DRIVERNAME', 'GUID']));
 
         return [
+            '_selected' => false,   // tickbox for "With selected"; never written to the entry list
             '_extra' => json_encode($extra),
             'MODEL' => (string) ($e['MODEL'] ?? ''),
             'SKIN' => (string) ($e['SKIN'] ?? ''),
@@ -512,7 +515,9 @@ class AcSetupPage extends Page implements HasForms
 
     protected function carsTab(): Tab
     {
-        $roles = ['player' => 'Player', 'auto' => 'AI (player can take over)', 'fixed' => 'AI only', 'spectator' => 'Spectator'];
+        $roles = EntryList::ROLES;
+        $ticked = fn (Get $get) => array_filter((array) $get('entries'), fn ($row) => ! empty($row['_selected']));
+        $nothingTicked = fn () => Notification::make()->title('No slots ticked')->body('Tick the slots in the list first.')->warning()->send();
 
         return Tab::make('Cars & grid')->key('cars')->icon('tabler-car')->schema([
             Section::make('Grid')
@@ -524,7 +529,8 @@ class AcSetupPage extends Page implements HasForms
                         ->modalHeading('Add cars to the grid')
                         ->modalSubmitActionLabel('Add')
                         ->schema([
-                            Select::make('cars')->label('Cars')->multiple()->searchable()->required()
+                            CheckboxList::make('cars')->label('Cars')->searchable()->bulkToggleable()->columns(2)->required()
+                                ->extraAttributes(['style' => 'max-height:22rem;overflow-y:auto'])
                                 ->options(fn () => collect($this->catalog()['cars'])->mapWithKeys(fn ($c) => [$c['id'] => $c['name'] . ($c['name'] !== $c['id'] ? ' (' . $c['id'] . ')' : '')])->sort()->all()),
                             Grid::make(3)->schema([
                                 TextInput::make('qty')->label('Slots per car')->numeric()->minValue(1)->maxValue(200)->default(1)->required(),
@@ -534,23 +540,63 @@ class AcSetupPage extends Page implements HasForms
                         ])
                         ->action(function (array $data, Get $get, Set $set) {
                             $entries = (array) $get('entries');
-                            $added = 0;
-                            foreach ((array) $data['cars'] as $id) {
-                                $car = collect($this->catalog()['cars'])->firstWhere('id', $id);
-                                for ($i = 0; $i < max(1, (int) $data['qty']); $i++) {
-                                    $entries[(string) Str::uuid()] = self::entryToRow([
-                                        'MODEL' => $id,
-                                        'SKIN' => $data['skins'] === 'first' ? ($car['skins'][0] ?? '') : (($car['skins'] ?? []) ? $car['skins'][array_rand($car['skins'])] : ''),
-                                        'SPECTATOR_MODE' => $data['role'] === 'spectator' ? '1' : '0',
-                                        'AI' => in_array($data['role'], ['auto', 'fixed'], true) ? $data['role'] : '',
-                                        'DRIVERNAME' => $data['role'] === 'spectator' ? 'Spectator' : '',
-                                    ]);
-                                    $added++;
-                                }
+                            $cars = array_values(array_filter($this->catalog()['cars'], fn ($car) => in_array($car['id'], (array) $data['cars'], true)));
+                            $new = EntryList::newSlots($cars, (int) $data['qty'], (string) $data['role'], (string) $data['skins']);
+                            foreach ($new as $slot) {
+                                $entries[(string) Str::uuid()] = self::entryToRow($slot);
                             }
                             $set('entries', $entries);
-                            Notification::make()->title("Added $added slots")->body('Save to write them to the entry list.')->success()->send();
+                            Notification::make()->title('Added ' . count($new) . ' slots')->body('Save to write them to the entry list.')->success()->send();
                         }),
+                    Action::make('tickAll')
+                        ->label('Select all / none')
+                        ->icon('tabler-checks')
+                        ->color('gray')
+                        ->action(function (Get $get, Set $set) use ($ticked) {
+                            $entries = (array) $get('entries');
+                            $on = count($ticked($get)) < count($entries);
+                            $set('entries', array_map(fn ($row) => ['_selected' => $on] + $row, $entries));
+                        }),
+                    LabeledActions::menu(ActionGroup::make([
+                        Action::make('tickedRole')
+                            ->label('Set slot type')
+                            ->icon('tabler-users')
+                            ->schema([Select::make('to')->label('Slot type')->options($roles)->native(false)->required()])
+                            ->action(function (array $data, Get $get, Set $set) use ($ticked, $nothingTicked) {
+                                if (! $rows = $ticked($get)) {
+                                    return $nothingTicked();
+                                }
+                                $set('entries', array_replace((array) $get('entries'), array_map(fn ($row) => ['ROLE' => $data['to']] + $row, $rows)));
+                            }),
+                        Action::make('tickedDuplicate')
+                            ->label('Duplicate')
+                            ->icon('tabler-copy')
+                            ->schema([TextInput::make('copies')->label('Copies of each slot')->integer()->minValue(1)->maxValue(50)->default(1)->required()])
+                            ->action(function (array $data, Get $get, Set $set) use ($ticked, $nothingTicked) {
+                                if (! $rows = $ticked($get)) {
+                                    return $nothingTicked();
+                                }
+                                $out = [];
+                                foreach ((array) $get('entries') as $key => $row) {
+                                    $out[$key] = $row;
+                                    for ($i = 0; isset($rows[$key]) && $i < (int) $data['copies']; $i++) {
+                                        // A Steam GUID reserves one slot for one player, so copies do not get it.
+                                        $out[(string) Str::uuid()] = ['GUID' => '', '_selected' => false] + $row;
+                                    }
+                                }
+                                $set('entries', $out);
+                            }),
+                        Action::make('tickedRemove')
+                            ->label('Remove')
+                            ->icon('tabler-trash')
+                            ->color('danger')
+                            ->action(function (Get $get, Set $set) use ($ticked, $nothingTicked) {
+                                if (! $rows = $ticked($get)) {
+                                    return $nothingTicked();
+                                }
+                                $set('entries', array_diff_key((array) $get('entries'), $rows));
+                            }),
+                    ])->label('With selected')->icon('tabler-list-check')->color('gray'))->button(),
                     Action::make('randomSkins')
                         ->label('Shuffle skins')
                         ->icon('tabler-arrows-shuffle')
@@ -606,6 +652,7 @@ class AcSetupPage extends Page implements HasForms
                         ->addActionLabel('Add an empty slot')
                         ->defaultItems(0)
                         ->table([
+                            TableColumn::make('Select')->hiddenHeaderLabel()->width('3rem'),
                             TableColumn::make('Car'),
                             TableColumn::make('Skin'),
                             TableColumn::make('Slot type')->width('13rem'),
@@ -614,6 +661,7 @@ class AcSetupPage extends Page implements HasForms
                         ])
                         ->schema([
                             Hidden::make('_extra'),
+                            Checkbox::make('_selected')->hiddenLabel()->extraInputAttributes(['aria-label' => 'Select this slot']),
                             Select::make('MODEL')
                                 ->hiddenLabel()
                                 ->searchable()

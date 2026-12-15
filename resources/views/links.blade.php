@@ -80,7 +80,12 @@
                                         <td style="padding:.45rem .5rem;opacity:.7">{{ $kind[$row['kind']] ?? $row['kind'] }}</td>
                                         <td style="padding:.45rem .5rem;font-weight:500;overflow-wrap:anywhere">{{ $row['id'] }}</td>
                                         <td style="padding:.45rem .5rem">
-                                            <x-filament::badge :color="$color" :icon="$icon">{{ $text }}</x-filament::badge>
+                                            <div style="display:flex;gap:.35rem;flex-wrap:wrap">
+                                                <x-filament::badge :color="$color" :icon="$icon">{{ $text }}</x-filament::badge>
+                                                @if (! empty($row['lan']))
+                                                    <x-filament::badge color="warning" icon="tabler-home-link" tooltip="Only players on your own network can download this">LAN link</x-filament::badge>
+                                                @endif
+                                            </div>
                                             @if (($row['status'] ?? '') === 'error' && ! empty($row['message']))
                                                 <div style="font-size:.75rem;color:var(--danger-600);margin-top:.2rem">{{ $row['message'] }}</div>
                                             @endif

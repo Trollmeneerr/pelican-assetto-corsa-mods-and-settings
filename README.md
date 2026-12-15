@@ -5,8 +5,9 @@ A Pelican plugin for **Assetto Corsa** servers that lets you add mods and set up
 ## What you can do
 
 - **Add cars, tracks, skins and weather mods.** Drag a zip or a folder onto the page. Before anything is installed, you see what was found and choose what to keep. When a storage bucket is connected (see "Download links" below), the full mod is saved in the bucket for players to download, and the server only gets the few files it needs to run, which saves a lot of disk space.
-- **See and manage installed content** with preview images, search, and delete buttons.
+- **See and manage installed content** with preview images and search. Tick several cars, tracks or weather at once and use the buttons above the list: add cars to the grid, take them off it, switch their download link, or delete them.
 - **Set up your server** on one page: server name, password, track, which cars are on the grid, weather and time of day, rain, AI traffic and server add-ons.
+- **Edit many grid slots at once.** On the *Cars & grid* tab, tick the slots you want and use **With selected** to change the slot type, duplicate or remove them. *Add cars* shows a list where you can tick as many cars as you like.
 - **Check that your server is ready.** A checklist shows what will stop the server from starting, with a link to fix each problem.
 - **Let players download missing content.** Players who don't have a car, skin, track or weather the server uses get a download button in Content Manager. The files come from your own storage bucket (see "Download links" below).
 - **Join or restart quickly.** Join through Content Manager, copy the join link, or restart the server.
@@ -70,6 +71,15 @@ If you keep your Assetto Corsa content in an S3-compatible storage bucket (AWS S
 3. On your server, open **Download links** and choose **More → Turn download links on**. The links are ready a few seconds later; restart the server so it starts handing them out.
 
 The page lists everything the server uses. Items marked **Not in bucket** are on your server but missing from the bucket: upload them to the bucket and scan again.
+
+### Using your local network
+
+If the storage and the panel run on your own network, you can add their local addresses in the plugin's **Settings**. Nothing changes until you use them.
+
+- **Endpoint on your local network**, for example `http://192.168.1.10:9000`. Turn on **Connect to the storage over the local network** and the panel reads and uploads mods directly, without going through the internet. Turn it off to go back to the normal endpoint; both stay saved.
+- **Panel address on your local network**, for example `http://192.168.1.10:8080`. You can then choose per car, track or weather which download link players get. On **AC Content**, tick the items and choose **Use LAN link** or **Use public link**. To change everything the server uses, open **Download links** and use the **More** menu. Restart the server afterwards.
+
+> **Good to know:** a LAN link only works for players on your own network. Keep the public link for everyone else.
 
 > **About weather:** Content Manager downloads missing cars, skins and the track by itself. The AssettoServer software doesn't pass weather on to Content Manager, so weather download links appear in the server's description in Content Manager instead.
 

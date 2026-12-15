@@ -28,7 +28,18 @@ final class S3Content
 
     public static function fromConfig(): self
     {
-        return new self((array) config('assetto-corsa-manager.s3', []));
+        $cfg = (array) config('assetto-corsa-manager.s3', []);
+        $cfg['endpoint'] = self::activeEndpoint($cfg);
+
+        return new self($cfg);
+    }
+
+    /** The storage address in use: the local network one when that is switched on, else the normal one. */
+    public static function activeEndpoint(array $cfg): string
+    {
+        $lan = trim((string) ($cfg['lan_endpoint'] ?? ''));
+
+        return ! empty($cfg['use_lan']) && $lan !== '' ? $lan : trim((string) ($cfg['endpoint'] ?? ''));
     }
 
     public function configured(): bool

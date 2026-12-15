@@ -499,6 +499,87 @@ final class ServerConfig
     }
 
     /**
+     * Changes only the grid: entry_list.ini and the CARS= line of server_cfg.ini. Everything else in the files stays as it is.
+     *
+     * @param  callable(list<array<string, string>>): list<array<string, string>>  $change
+     * @return array{slots:list<array<string, string>>,warnings:list<string>}
+     */
+    public function updateGrid(callable $change): array
+    {
+        $rawServer = $this->wings->read(self::SERVER);
+        if ($rawServer === null) {
+            throw new \RuntimeException('cfg/server_cfg.ini was not found on the server.');
+        }
+        $rawEntries = $this->wings->read(self::ENTRIES);
+        $old = EntryList::parse($rawEntries ?? '');
+        $slots = $this->cleanSlots($change($old));
+        if ($slots === []) {
+            throw new \RuntimeException('That would leave the grid empty, and the server cannot start without cars. Add another car to the grid first.');
+        }
+
+        $config = Ini::parse($rawServer)['SERVER'] ?? [];
+        $before = EntryList::models($old);
+        $after = EntryList::models($slots);
+        // Cars that are allowed without having a slot stay allowed; cars that just lost their last slot do not.
+        $cars = array_values(array_unique([...array_diff(self::normalizeCarList($config['CARS'] ?? ''), array_diff($before, $after)), ...$after]));
+        $newServer = self::replaceServerValue($rawServer, 'CARS', implode(';', $cars));
+
+        $this->backupAndWrite(self::ENTRIES, EntryList::dump($slots), $rawEntries ?? '');
+        if ($newServer !== $rawServer) {
+            try {
+                $this->backupAndWrite(self::SERVER, $newServer, $rawServer);
+            } catch (\Throwable $e) {
+                // Both files must agree, so undo the entry list before reporting the failure.
+                $this->wings->write(self::ENTRIES, $rawEntries ?? '');
+                throw $e;
+            }
+        }
+
+        $warnings = [];
+        $added = array_values(array_diff($after, $before));
+        if ($added && ($config['BYPASS_CAR_CHECKSUMS'] ?? '0') === '1') {
+            try {
+                $this->manageCarChecksums($added, true);
+            } catch (\Throwable $e) {
+                report($e);   // the grid itself is saved
+                $warnings[] = 'The car data of the new cars could not be hidden. Save the Setup page to try again.';
+            }
+        }
+        if ((int) ($config['MAX_CLIENTS'] ?? 0) > count($slots)) {
+            $warnings[] = 'Max players (' . (int) $config['MAX_CLIENTS'] . ') is more than the number of grid slots (' . count($slots) . ').';
+        }
+
+        return ['slots' => $slots, 'warnings' => $warnings];
+    }
+
+    /** Sets one key in the [SERVER] section of raw ini text, leaving every other line alone. */
+    private static function replaceServerValue(string $raw, string $key, string $value): string
+    {
+        $lines = explode("\n", $raw);
+        $header = null;
+        foreach ($lines as $i => $line) {
+            $t = trim($line);
+            $end = str_ends_with($line, "\r") ? "\r" : '';
+            if (preg_match('/^\[(.+)\]$/', $t, $m)) {
+                if ($header !== null) {
+                    break;
+                }
+                $header = trim($m[1]) === 'SERVER' ? $i : null;
+            } elseif ($header !== null && preg_match('/^' . preg_quote($key, '/') . '\s*=/', $t)) {
+                $lines[$i] = $key . '=' . $value . $end;
+
+                return implode("\n", $lines);
+            }
+        }
+        if ($header === null) {
+            throw new \RuntimeException('cfg/server_cfg.ini has no [SERVER] section.');
+        }
+        array_splice($lines, $header + 1, 0, [$key . '=' . $value . (str_ends_with($lines[$header], "\r") ? "\r" : '')]);
+
+        return implode("\n", $lines);
+    }
+
+    /**
      * Sanitizes [WEATHER_X] sections in server_cfg.ini to prevent fatal NullReferenceExceptions
      * in AssettoServer (AssettoServer.Server.Weather.WeatherManager.SetWeatherConfiguration).
      * AssettoServer requires every [WEATHER_X] section to have a non-empty GRAPHICS= property.

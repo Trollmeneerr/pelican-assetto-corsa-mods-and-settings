@@ -35,6 +35,11 @@ return [
     's3' => [
         // Address of the storage, e.g. https://s3.example.com. Empty = AWS S3.
         'endpoint' => env('ACM_S3_ENDPOINT', ''),
+        // The same storage on the local network, e.g. http://192.168.1.10:9000, and whether the panel uses it.
+        'lan_endpoint' => env('ACM_S3_LAN_ENDPOINT', ''),
+        'use_lan' => (bool) env('ACM_S3_USE_LAN', false),
+        // This panel on the local network, e.g. http://192.168.1.10:8080. Used for items switched to a LAN download link.
+        'lan_panel_url' => env('ACM_LAN_PANEL_URL', ''),
         'bucket' => env('ACM_S3_BUCKET', ''),
         // Access key and secret (a RustFS / MinIO username and password also work). Only needs to read the bucket.
         'key' => env('ACM_S3_KEY', ''),

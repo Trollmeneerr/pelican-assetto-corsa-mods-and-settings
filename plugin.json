@@ -2,7 +2,7 @@
   "id": "assetto-corsa-manager",
   "name": "Assetto Corsa Mods & Server Settings",
   "author": "Refrigerator",
-  "version": "5.1.3",
+  "version": "5.2.0",
   "description": "Upload cars, tracks, skins and weather (archives or whole folders, up to 40 GB) with a review step: the full files go to your S3 bucket and the server only gets what it needs to run. Edit the server, grid, weather, AI traffic and plugins in native Pelican pages, and give players Content Manager download links for missing content straight from the bucket (just enter the endpoint, bucket and key), for the Assetto Corsa (Freeroam + AI) egg.",
   "category": "plugin",
   "namespace": "AcManager",

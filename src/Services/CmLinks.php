@@ -5,6 +5,7 @@ namespace AcManager\Services;
 use AcManager\Support\EntryList;
 use AcManager\Support\Ini;
 use App\Models\Server;
+use Illuminate\Support\Facades\Cache;
 use Symfony\Component\Process\PhpExecutableFinder;
 use Symfony\Component\Yaml\Yaml;
 
@@ -102,9 +103,45 @@ final class CmLinks
         return $token;
     }
 
-    public function proxyBase(): string
+    /** Panel address of the download links. Not url(): that follows the address the admin happens to browse on. */
+    public function proxyBase(bool $lan = false): string
     {
-        return url('/ac-content/' . $this->uuid . '/' . $this->token());
+        return ($lan ? self::lanPanelUrl() : rtrim((string) config('app.url'), '/')) . '/ac-content/' . $this->uuid . '/' . $this->token();
+    }
+
+    /** This panel's address on the local network, or '' when LAN links are not set up. */
+    public static function lanPanelUrl(): string
+    {
+        return rtrim(trim((string) config('assetto-corsa-manager.s3.lan_panel_url', '')), '/');
+    }
+
+    /** @return list<string> items ("cars/<id>", lower case) that were switched to the LAN download address */
+    public function lanItems(): array
+    {
+        $data = @json_decode((string) @file_get_contents($this->path() . '/lan-items.json'), true);
+
+        return is_array($data) ? array_values(array_filter($data, 'is_string')) : [];
+    }
+
+    public static function itemKey(string $kind, string $id): string
+    {
+        return mb_strtolower($kind . '/' . $id);
+    }
+
+    /**
+     * Chooses the download address for items. A car's skins follow the car. Takes effect on the next run().
+     *
+     * @param  list<string>  $keys  from itemKey()
+     */
+    public function setLan(array $keys, bool $lan): void
+    {
+        Cache::lock('acm:lan-items:' . $this->uuid, 10)->block(5, function () use ($keys, $lan) {
+            $now = $lan ? array_unique([...$this->lanItems(), ...$keys]) : array_diff($this->lanItems(), $keys);
+            $file = $this->dir() . '/lan-items.json';
+            $tmp = $file . '.' . getmypid() . '.tmp';
+            file_put_contents($tmp, json_encode(array_values($now), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+            rename($tmp, $file);
+        });
     }
 
     public function isRunning(): bool
@@ -159,7 +196,9 @@ final class CmLinks
     public function run(WingsClient $wings, S3Content $s3, ?callable $progress = null): array
     {
         $progress ??= fn (string $m) => null;
-        $base = $this->proxyBase();
+        $publicBase = $this->proxyBase();
+        $lanBase = self::lanPanelUrl() !== '' ? $this->proxyBase(lan: true) : null;
+        $lanItems = $lanBase !== null ? array_flip($this->lanItems()) : [];
         $used = self::used($wings);
         $prefix = $s3->prefix();
         $warnings = [];
@@ -167,12 +206,14 @@ final class CmLinks
         $served = [];
         $content = [self::MARKER_KEY => self::MARKER];
 
-        $link = function (array $item, string $kind, string $id, ?string $skin, array &$row) use ($base, &$served): ?string {
+        $link = function (array $item, string $kind, string $id, ?string $skin, array &$row) use ($publicBase, $lanBase, $lanItems, &$served): ?string {
             if (! $item['found']) {
                 $row += ['status' => 'missing', 'message' => 'Not in the bucket'];
 
                 return null;
             }
+            $row['lan'] = isset($lanItems[self::itemKey($kind, $id)]);
+            $base = $row['lan'] ? $lanBase : $publicBase;
             if ($item['files'] === [] && $item['archive'] !== null) {
                 $row['size'] = $item['archive']['size'];
                 $ext = strtolower(pathinfo($item['archive']['key'], PATHINFO_EXTENSION));

@@ -51,6 +51,35 @@ final class EntryList
         return rtrim($out) . "\n";
     }
 
+    /** Slot types a grid slot can have. */
+    public const ROLES = ['player' => 'Player', 'auto' => 'AI (player can take over)', 'fixed' => 'AI only', 'spectator' => 'Spectator'];
+
+    /**
+     * New slots for the given cars.
+     *
+     * @param  list<array>  $cars  catalog cars (id, skins)
+     * @param  string  $skins  "random" or "first"
+     * @return list<array<string, string>>
+     */
+    public static function newSlots(array $cars, int $perCar, string $role, string $skins): array
+    {
+        $slots = [];
+        foreach ($cars as $car) {
+            $available = array_values($car['skins'] ?? []);
+            for ($i = 0; $i < max(1, min(200, $perCar)); $i++) {
+                $slots[] = [
+                    'MODEL' => (string) $car['id'],
+                    'SKIN' => $available === [] ? '' : ($skins === 'first' ? $available[0] : $available[array_rand($available)]),
+                    'SPECTATOR_MODE' => $role === 'spectator' ? '1' : '0',
+                    'AI' => in_array($role, ['auto', 'fixed'], true) ? $role : '',
+                    'DRIVERNAME' => $role === 'spectator' ? 'Spectator' : '',
+                ];
+            }
+        }
+
+        return $slots;
+    }
+
     /** Unique car models in first-appearance order, as used for the CARS= line. */
     public static function models(array $slots): array
     {
